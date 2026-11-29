@@ -27,7 +27,14 @@ export async function GET(req: NextRequest) {
       getSettings(),
       supabaseAdmin.from('outreach_cases').select('*').order('created_at'),
     ])
-    if (accounts.error) return bad('Запусти міграцію supabase/outreach_autopilot_migration.sql')
+    if (accounts.error) {
+      // Show the real reason: a missing table, a stale schema cache or a bad key look alike otherwise
+      const m = accounts.error.message
+      const hint = /does not exist|schema cache|Could not find/i.test(m)
+        ? 'Таблиць автопілота не видно. Якщо міграцію вже запущено — виконай у SQL Editor: notify pgrst, \'reload schema\';'
+        : 'Не вдалося прочитати акаунти автопілота'
+      return bad(`${hint} (${m})`)
+    }
     const since = new Date(Date.now() - 7 * 86400_000).toISOString()
     const { data: usage } = await supabaseAdmin.from('outreach_ai_usage').select('purpose, model, input_tokens, output_tokens, ok').gte('created_at', since)
     return NextResponse.json({

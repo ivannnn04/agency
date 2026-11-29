@@ -1,0 +1,262 @@
+// Helpers injected into Dribbble / Behance pages (extension's isolated world).
+// They only READ the page and fill / press elements the platform itself drew.
+// Nothing here ever opens a link: navigation is done by background.js, and
+// only to URLs built from platform ids.
+(() => {
+  if (window.__gx) return
+
+  // querySelectorAll that also looks inside open shadow roots (the Dribbble
+  // proposal form is a web component)
+  function deepAll(selector, root = document) {
+    const out = []
+    const visit = node => {
+      if (!node) return
+      try { node.querySelectorAll(selector).forEach(el => out.push(el)) } catch { return }
+      const all = node.querySelectorAll('*')
+      for (const el of all) if (el.shadowRoot) visit(el.shadowRoot)
+    }
+    visit(root)
+    return [...new Set(out)]
+  }
+  const deepOne = (sel, root) => (sel ? deepAll(sel, root)[0] : null) || null
+
+  // innerText does not exist on a ShadowRoot — read its children instead
+  function deepText(root = document.body) {
+    let t = root instanceof ShadowRoot
+      ? [...root.children].map(c => c.innerText || c.textContent || '').join('\n')
+      : (root.innerText || '')
+    const all = root.querySelectorAll ? root.querySelectorAll('*') : []
+    for (const el of all) if (el.shadowRoot) t += '\n' + deepText(el.shadowRoot)
+    return t
+  }
+
+  const visible = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
+  const re = s => new RegExp(`^\\s*(${s})\\s*$`, 'i')
+
+  function clickable(root, textRegex) {
+    const rx = re(textRegex)
+    return deepAll('button, [role="button"], [role="menuitem"], a[href="#"], li', root)
+      .filter(visible)
+      .find(el => rx.test((el.innerText || el.getAttribute('aria-label') || '').trim()))
+  }
+
+  // Sets a value so React / web components notice it
+  function setValue(el, value) {
+    el.focus()
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+    if (setter) setter.call(el, value); else el.value = value
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true, composed: true }))
+    el.blur()
+  }
+
+  function absUrl(href) {
+    try { return new URL(href, location.origin).href } catch { return null }
+  }
+
+  // ---- stop events: verification, rate limit, logged out ---------------
+  function detectStop(sel) {
+    const text = (document.body?.innerText || '').slice(0, 20000)
+    const title = document.title || ''
+    if (/human verification|verify you are human|are you a robot|press (and|&) hold|captcha/i.test(text + title) ||
+        document.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="captcha"], #challenge-form')) {
+      return { kind: 'human_verification', message: 'Майданчик просить перевірку «ви людина»' }
+    }
+    if (/rate limited|too many requests|slow down/i.test(text + title) || /^\s*429\b/.test(title)) {
+      return { kind: 'rate_limited', message: 'Майданчик обмежив частоту (rate limit / 429)' }
+    }
+    if (/^\s*405\b|405 not allowed/i.test(title + ' ' + text.slice(0, 300))) {
+      return { kind: 'http_405', message: 'Майданчик відповів 405' }
+    }
+    if (sel.logged_out && document.querySelector(sel.logged_out) && !document.querySelector('[data-user-id], .nav-v2-avatar, img.avatar, [class*="avatar"]')) {
+      return { kind: 'logged_out', message: 'Вихід з акаунта — треба увійти руками' }
+    }
+    return null
+  }
+
+  // ---- Dribbble board ---------------------------------------------------
+  function hash(s) {
+    let h = 0
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0
+    return 'h' + (h >>> 0).toString(36)
+  }
+
+  function between(text, start, end) {
+    if (!start) return text
+    const a = text.indexOf(start)
+    if (a < 0) return text
+    const from = a + start.length
+    const b = end ? text.indexOf(end, from) : -1
+    return (b > 0 ? text.slice(from, b) : text.slice(from)).trim()
+  }
+
+  function readCredits(sel) {
+    const t = document.body?.innerText || ''
+    const m = new RegExp(`(\\d[\\d,]*)\\s+${(sel.credits_text || 'credits remaining').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').exec(t)
+    return m ? Number(m[1].replace(/,/g, '')) : null
+  }
+
+  function parseBoard(sel) {
+    const cards = sel.card ? [...document.querySelectorAll(sel.card)] : []
+    const jobs = cards.map(card => {
+      const text = card.innerText || ''
+      const link = sel.card_link ? card.querySelector(sel.card_link) : null
+      const url = link ? absUrl(link.getAttribute('href')) : null
+      const idFromUrl = url && /(\d{3,})/.exec(url)?.[1]
+      const external_id = card.dataset.id || card.dataset.briefId || card.getAttribute('data-project-brief-id') || idFromUrl || hash(text.slice(0, 400))
+      const brief = between(text, sel.brief_start, sel.brief_end)
+      const budgetEl = sel.budget ? card.querySelector(sel.budget) : null
+      const budget_text = (budgetEl?.innerText || /(?:[$€£]\s?[\d,.]+k?(?:\s*[-–]\s*[$€£]?\s?[\d,.]+k?)?|under\s+[$€£][\d,.]+k?)/i.exec(text)?.[0] || '').trim() || null
+      const nameEl = sel.client_name ? card.querySelector(sel.client_name) : null
+      const titleEl = card.querySelector('h2, h3, h4, [class*="title"]')
+      return {
+        external_id: String(external_id),
+        url: url && /^https:\/\/(www\.)?dribbble\.com\//.test(url) ? url : null,
+        title: titleEl ? titleEl.innerText.trim().slice(0, 300) : null,
+        brief: brief.slice(0, 12000),
+        budget_text,
+        client_name: nameEl ? nameEl.innerText.trim().slice(0, 120) : null,
+        raw: { text: text.slice(0, 15000), dataset: { ...card.dataset } },
+      }
+    })
+    return { jobs, credits: readCredits(sel), cards: cards.length }
+  }
+
+  // Job page → the client's name (and a fuller brief if there is one)
+  function parseDetail(sel) {
+    const nameEl = deepOne(sel.client_name) ||
+      [...document.querySelectorAll('a[href^="/"], span, p, div')].find(el => /^(posted by|client)\b/i.test(el.innerText || '') && (el.innerText || '').length < 60)
+    let client_name = nameEl ? (nameEl.innerText || '').replace(/^(posted by|client)\s*:?\s*/i, '').trim() : null
+    if (client_name && client_name.length > 60) client_name = null
+    const text = document.body?.innerText || ''
+    const brief = between(text, sel.brief_start, sel.brief_end)
+    return { client_name, brief: brief.length > 60 && brief.length < 12000 ? brief : null }
+  }
+
+  // ---- the proposal form on the board -----------------------------------
+  function findCard(sel, externalId, url) {
+    const cards = [...document.querySelectorAll(sel.card)]
+    return cards.find(c =>
+      c.dataset.id === externalId || c.dataset.briefId === externalId ||
+      c.getAttribute('data-project-brief-id') === externalId ||
+      (url && [...c.querySelectorAll('a[href]')].some(a => absUrl(a.getAttribute('href')) === url)) ||
+      (externalId.startsWith('h') && hash((c.innerText || '').slice(0, 400)) === externalId),
+    )
+  }
+
+  function openForm(sel, externalId, url) {
+    const card = findCard(sel, externalId, url)
+    if (!card) return { ok: false, error: 'картку джоби не знайдено на дошці (можливо, вже закрита)' }
+    card.scrollIntoView({ block: 'center' })
+    card.setAttribute('data-gx-target', '1')
+    // either a direct button on the card, or the actions menu first
+    const direct = clickable(card, sel.form_open_text)
+    if (direct) { direct.click(); return { ok: true, step: 'direct' } }
+    const menu = sel.card_menu ? card.querySelector(sel.card_menu) : null
+    if (!menu) return { ok: false, error: 'немає меню дій на картці' }
+    menu.click()
+    return { ok: true, step: 'menu' }
+  }
+
+  function pickFormItem(sel) {
+    const item = clickable(document, sel.form_open_text)
+    if (!item) return { ok: false, error: 'у меню немає пункту подачі' }
+    item.click()
+    return { ok: true }
+  }
+
+  function formRoot(sel) {
+    const ta = deepAll(sel.form_message || 'textarea').filter(visible)[0]
+    if (!ta) return null
+    let root = ta
+    for (let i = 0; i < 8 && root.parentNode; i++) {
+      root = root.parentNode instanceof ShadowRoot ? root.parentNode.host : root.parentNode
+      if (root.querySelector && (root.querySelector('button') || root.shadowRoot)) break
+    }
+    return { ta, root }
+  }
+
+  // Search the form's own (shadow) tree first, then the whole page
+  const scope = f => f.root.shadowRoot || f.root
+
+  function fillForm(sel, message, min, max) {
+    const f = formRoot(sel)
+    if (!f) return { ok: false, error: 'форма подачі не відкрилась' }
+    setValue(f.ta, message)
+    const minEl = deepOne(sel.form_cost_min, scope(f)) || deepOne(sel.form_cost_min)
+    const maxEl = deepOne(sel.form_cost_max, scope(f)) || deepOne(sel.form_cost_max)
+    if (minEl) setValue(minEl, String(min))
+    if (maxEl) setValue(maxEl, String(max))
+    return { ok: true, cost: !!(minEl && maxEl) }
+  }
+
+  function submitForm(sel) {
+    const f = formRoot(sel)
+    if (!f) return { ok: false, error: 'форма зникла перед відправкою' }
+    const btn = clickable(scope(f), sel.form_submit_text) || clickable(document, sel.form_submit_text)
+    if (!btn) return { ok: false, error: 'немає кнопки відправки' }
+    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return { ok: false, error: 'кнопка відправки неактивна (перевір поля Cost Estimate)' }
+    btn.click()
+    return { ok: true }
+  }
+
+  function successShown(sel) {
+    const t = deepText()
+    const err = /(error|something went wrong|not enough credits|must be (less|greater))/i.exec(t)
+    return { ok: t.includes(sel.success_text || 'Intro message sent'), error: err ? err[0] : null }
+  }
+
+  // ---- inbox / threads ---------------------------------------------------
+  function parseInbox(sel) {
+    return [...document.querySelectorAll(sel.inbox_row)].slice(0, 10).map(row => {
+      const href = row.getAttribute('data-thread-url')
+      const timeEl = sel.inbox_time ? row.querySelector(sel.inbox_time) : null
+      const nameEl = sel.inbox_name ? row.querySelector(sel.inbox_name) : null
+      return {
+        thread_id: row.getAttribute('data-thread'),
+        thread_url: href ? absUrl(href) : null,
+        name: nameEl ? (nameEl.getAttribute('data-inbox-user-name') || nameEl.innerText || '').trim() : null,
+        time: timeEl ? timeEl.getAttribute('datetime') : null,
+        preview: sel.inbox_preview ? (row.querySelector(sel.inbox_preview)?.innerText || '').trim().slice(0, 200) : null,
+      }
+    }).filter(r => r.thread_url && /^https:\/\/(www\.)?dribbble\.com\//.test(r.thread_url))
+  }
+
+  function parseThread(sel) {
+    return [...document.querySelectorAll(sel.thread_message)].map(el => {
+      const author = el.classList.contains(sel.thread_client_mod) ? 'client'
+        : el.classList.contains(sel.thread_us_mod) ? 'us' : null
+      const text = (el.querySelector(sel.thread_text)?.innerText || '').trim()
+      return author && text ? { author, text } : null
+    }).filter(Boolean)
+  }
+
+  function sendReply(sel, message) {
+    const input = document.querySelector(sel.reply_input)
+    const btn = document.querySelector(sel.reply_submit)
+    if (!input || !btn) return { ok: false, error: 'немає поля відповіді в переписці' }
+    setValue(input, message)
+    btn.click()
+    return { ok: true }
+  }
+
+  function replyState(sel, message) {
+    if (sel.contact_warning && document.querySelector(sel.contact_warning)) {
+      return { warning: true }
+    }
+    const last = [...document.querySelectorAll(sel.thread_message)].filter(el => el.classList.contains(sel.thread_us_mod)).pop()
+    const lastText = (last?.querySelector(sel.thread_text)?.innerText || '').replace(/\s+/g, ' ').trim()
+    const want = message.replace(/\s+/g, ' ').trim()
+    return { sent: !!lastText && (lastText === want || lastText.startsWith(want.slice(0, 60))) }
+  }
+
+  function snapshot() {
+    const clone = document.documentElement.cloneNode(true)
+    clone.querySelectorAll('script, noscript, iframe, svg, img, video, link[rel="preload"]').forEach(n => n.remove())
+    clone.querySelectorAll('input[type="password"], input[type="hidden"]').forEach(n => n.remove())
+    return { url: location.href, html: '<!doctype html>\n' + clone.outerHTML }
+  }
+
+  window.__gx = { detectStop, parseBoard, readCredits, parseDetail, openForm, pickFormItem, fillForm, submitForm, successShown, parseInbox, parseThread, sendReply, replyState, snapshot }
+})()

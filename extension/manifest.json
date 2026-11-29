@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Gudrix Outreach",
+  "version": "1.0.0",
+  "description": "Reads the Dribbble / Behance boards for the Gudrix CRM, sends approved bids and follow-ups, reads replies.",
+  "minimum_chrome_version": "120",
+  "permissions": ["alarms", "storage", "scripting", "tabs"],
+  "host_permissions": [
+    "https://dribbble.com/*",
+    "https://www.behance.net/*",
+    "https://agency-omega-topaz.vercel.app/*"
+  ],
+  "optional_host_permissions": ["https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Gudrix Outreach" },
+  "icons": { "128": "icon.png" }
+}

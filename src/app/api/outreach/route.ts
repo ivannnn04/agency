@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import supabaseAdmin from '@/lib/supabaseAdmin'
 import { sendPushTo } from '@/lib/pushServer'
+import { ensureLead, SOURCE_LABEL } from '@/lib/outreach/leads'
 
 // Intake for the browser Claude agents that submit proposals on Dribbble/
 // Behance: they POST every sent proposal here with the OUTREACH_API_KEY.
@@ -14,39 +15,6 @@ function authorized(req: NextRequest) {
 }
 
 const SOURCES = ['dribbble', 'behance']
-const SOURCE_LABEL: Record<string, string> = { dribbble: 'Dribbble', behance: 'Behance' }
-
-// A replied proposal becomes a CRM lead on the /leads kanban (status "new").
-// Idempotent: a proposal that already has a lead keeps it.
-async function ensureLead(proposal: {
-  id: string
-  source: string
-  job_title: string
-  job_url: string | null
-  client_name: string | null
-  budget: string | null
-  lead_id: string | null
-}, clientReply?: string): Promise<string | null> {
-  if (proposal.lead_id) return proposal.lead_id
-  const notesParts = [
-    clientReply && `Відповідь клієнта:\n${clientReply}`,
-    proposal.job_url,
-    proposal.budget && `Бюджет: ${proposal.budget}`,
-  ]
-  const { data: lead, error } = await supabaseAdmin
-    .from('crm_leads')
-    .insert({
-      name: proposal.client_name || proposal.job_title,
-      channel: SOURCE_LABEL[proposal.source] ?? proposal.source,
-      status: 'new',
-      notes: notesParts.filter(Boolean).join('\n\n'),
-    })
-    .select('id')
-    .single()
-  if (error || !lead) return null
-  await supabaseAdmin.from('outreach_proposals').update({ lead_id: lead.id }).eq('id', proposal.id)
-  return lead.id
-}
 
 // Agent updates a proposal: a client replied, we won/lost, etc.
 // { id | job_url, status?, client_reply?, replied_at?, notes? }

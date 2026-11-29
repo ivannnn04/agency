@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Gudrix Outreach</title>
+<style>
+  body { font: 13px/1.4 -apple-system, system-ui, sans-serif; margin: 0; width: 340px; color: #111; background: #fff; }
+  header { background: #111; color: #fff; padding: 12px 14px; font-weight: 700; }
+  header small { display: block; font-weight: 400; color: #aaa; margin-top: 2px; }
+  main { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  label { font-size: 11px; color: #666; display: block; margin-bottom: 3px; }
+  input { width: 100%; box-sizing: border-box; border: 1px solid #ddd; border-radius: 8px; padding: 7px 9px; font: inherit; }
+  button { border: 0; border-radius: 8px; padding: 8px 10px; font: inherit; font-weight: 600; cursor: pointer; background: #111; color: #fff; }
+  button.ghost { background: #f2f2f2; color: #111; }
+  button:disabled { opacity: .4; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .row button { flex: 1; }
+  .status { border: 1px solid #eee; border-radius: 10px; padding: 9px 10px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .logs { max-height: 190px; overflow-y: auto; font-size: 11px; color: #555; border-top: 1px solid #eee; padding-top: 6px; }
+  .logs div { padding: 2px 0; }
+  .logs .error { color: #c0392b; }
+  .err { color: #c0392b; font-size: 12px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>Gudrix Outreach<small id="sub">Dribbble / Behance → CRM</small></header>
+<main>
+  <section id="pair" class="hidden">
+    <div style="margin-bottom:8px">CRM → Аутріч → <b>Акаунти</b> → «Код підключення». Встав його сюди.</div>
+    <label>Код підключення</label>
+    <input id="code" placeholder="ABCD2345" autocomplete="off">
+    <details style="margin-top:6px"><summary style="font-size:11px;color:#888;cursor:pointer">Адреса сервера</summary>
+      <input id="server" style="margin-top:4px">
+    </details>
+    <button id="pairBtn" style="width:100%;margin-top:8px">Підключити</button>
+    <div id="pairErr" class="err"></div>
+  </section>
+
+  <section id="main" class="hidden">
+    <div class="status" id="status"></div>
+    <div class="row">
+      <button class="ghost" data-run="scan">Сканувати</button>
+      <button class="ghost" data-run="queue">Черга</button>
+      <button class="ghost" data-run="inbox">Вхідні</button>
+    </div>
+    <button class="ghost" id="snap">Зняти розмітку цієї сторінки</button>
+    <div id="snapMsg" class="err" style="color:#666"></div>
+    <div class="logs" id="logs"></div>
+    <button class="ghost" id="unpair" style="font-weight:400;color:#888">Відключити розширення</button>
+  </section>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

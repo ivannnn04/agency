@@ -1,0 +1,115 @@
+import supabaseAdmin from '@/lib/supabaseAdmin'
+
+// Every threshold and switch of the outreach autopilot. Stored as rows in
+// outreach_settings (key → jsonb) so they change from the CRM or Telegram
+// without a deploy; anything missing falls back to these defaults.
+
+export interface OutreachSettings {
+  auto_enabled: boolean            // global switch (/auto on|off)
+  followups_auto: boolean          // follow-ups go out by themselves
+  budget_floor_usd: number
+  min_score_auto: number           // score only sorts; below this a bid is a card
+  pass_limit: number               // automatic bids per one board pass, per account
+  max_failures_24h: number
+  repeat_client_days: number
+  followup_days: number[]          // FU1, FU2, FU3
+  followup_gap_hours: number       // not if our last message is younger
+  stop_topics: string[]
+  lead_magnets: string[]
+  identity: string                 // what we sell and to whom
+  no_budget_cost: { min: number; max: number }
+  digest_hours: number
+  rate_limit_pause_hours: number
+  // DOM selectors the extension uses — editable, so a markup change on the
+  // platform is fixed here without reinstalling the extension
+  selectors: Record<string, Record<string, string>>
+}
+
+export const DEFAULT_SELECTORS: OutreachSettings['selectors'] = {
+  dribbble: {
+    board_url: 'https://dribbble.com/browse-project-briefs',
+    card: '.project-board-card',
+    card_link: 'a[href*="/project-briefs/"], a[href*="/briefs/"]',
+    brief_start: 'Share a full proposal and project cost.',
+    brief_end: 'What would this cost?',
+    budget: '[class*="budget"]',
+    client_name: '[class*="client"] [class*="name"], [data-client-name]',
+    credits_text: 'credits remaining',
+    card_menu: 'button[aria-haspopup], [class*="actions"] button',
+    form_open_text: 'Send intro|Send proposal|Submit proposal|Apply',
+    form_message: 'textarea',
+    form_cost_min: 'input[name*="min" i], input[placeholder*="min" i]',
+    form_cost_max: 'input[name*="max" i], input[placeholder*="max" i]',
+    form_submit_text: 'Send intro|Send|Submit',
+    success_text: 'Intro message sent',
+    inbox_url: 'https://dribbble.com/messages',
+    inbox_row: '.inbox-item[data-thread]',
+    inbox_name: '[data-inbox-user-name]',
+    inbox_time: '.inbox-item__date time[datetime]',
+    inbox_preview: '.inbox-item__preview',
+    thread_message: '.message-container-v2',
+    thread_client_mod: 'message-container-v2--recipient',
+    thread_us_mod: 'message-container-v2--sender',
+    thread_text: '.message-container-v2__content',
+    reply_input: 'textarea[data-message-input]',
+    reply_submit: 'button[data-message-input-submit]',
+    contact_warning: '[data-contact-info-warning-send-btn]',
+    logged_out: 'a[href="/session/new"], a[href*="/signup"]',
+  },
+  // Behance markup is not captured yet: the extension refuses to scan until
+  // card / board_url are filled in from a real snapshot
+  behance: {
+    board_url: 'https://www.behance.net/joblist?tracking_source=nav20',
+    card: '',
+  },
+}
+
+export const DEFAULTS: OutreachSettings = {
+  auto_enabled: false,
+  followups_auto: true,
+  budget_floor_usd: 700,
+  min_score_auto: 60,
+  pass_limit: 2,
+  max_failures_24h: 3,
+  repeat_client_days: 14,
+  followup_days: [3, 7, 14],
+  followup_gap_hours: 48,
+  stop_topics: [],
+  lead_magnets: [
+    'three quick fixes for how the site shows up in Google and ChatGPT',
+    'a short page plan in plain text',
+    'a one-page plan with dates',
+  ],
+  identity: 'Gudrix — a design studio. We design and build websites and web apps for real companies.',
+  no_budget_cost: { min: 1000, max: 2500 },
+  digest_hours: 6,
+  rate_limit_pause_hours: 3,
+  selectors: DEFAULT_SELECTORS,
+}
+
+export async function getSettings(): Promise<OutreachSettings> {
+  const { data } = await supabaseAdmin.from('outreach_settings').select('key, value')
+  const out: Record<string, unknown> = { ...DEFAULTS }
+  for (const row of data ?? []) {
+    if (row.key in DEFAULTS) out[row.key] = row.value
+  }
+  // Selectors merge per platform, so a single edited field keeps the rest
+  const stored = (out.selectors ?? {}) as OutreachSettings['selectors']
+  out.selectors = Object.fromEntries(
+    Object.keys({ ...DEFAULT_SELECTORS, ...stored }).map(p => [p, { ...(DEFAULT_SELECTORS[p] ?? {}), ...(stored[p] ?? {}) }]),
+  )
+  return out as unknown as OutreachSettings
+}
+
+export async function setSetting(key: string, value: unknown) {
+  await supabaseAdmin.from('outreach_settings').upsert({ key, value, updated_at: new Date().toISOString() })
+}
+
+// Internal markers (last digest, watchdog alarms) live in the same table
+export async function getMarker(key: string): Promise<string | null> {
+  const { data } = await supabaseAdmin.from('outreach_settings').select('value').eq('key', `_${key}`).maybeSingle()
+  return data ? String(data.value ?? '') : null
+}
+export async function setMarker(key: string, value: string) {
+  await setSetting(`_${key}`, value)
+}

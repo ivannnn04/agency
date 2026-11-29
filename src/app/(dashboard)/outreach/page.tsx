@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
+import Autopilot from '@/components/outreach/Autopilot'
 import {
   Send, ExternalLink, Trash2, ChevronDown, ChevronUp, Plus, Loader2, X,
   FileSpreadsheet, UserPlus, Check,
@@ -59,6 +60,7 @@ export default function OutreachPage() {
   const [converting, setConverting] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [thread, setThread] = useState<{ id: string; message: string; created_at: string }[]>([])
+  const [view, setView] = useState<'sent' | 'auto'>('sent')
 
   // The client's message thread for the open card (table may be unmigrated — fine)
   useEffect(() => {
@@ -222,10 +224,20 @@ export default function OutreachPage() {
           </button>
         </div>
       </div>
-      <p className="text-xs text-gray-400 mb-5">
-        Пропозали, які Claude-агенти подають на Dribbble і Behance — заносяться сюди автоматично через API.
+      <p className="text-xs text-gray-400 mb-4">
+        Пропозали на Dribbble і Behance: надіслані — тут, а автопілот (розширення, Claude, Telegram) — на сусідній вкладці.
       </p>
 
+      <div className="flex gap-1 mb-5 border-b border-gray-100">
+        {([['sent', 'Надіслані'], ['auto', 'Автопілот']] as const).map(([k, label]) => (
+          <button key={k} onClick={() => setView(k)}
+            className={`px-3 py-2 text-sm font-medium -mb-px border-b-2 transition-colors ${view === k ? 'border-gray-900 text-gray-900' : 'border-transparent text-gray-400 hover:text-gray-600'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {view === 'auto' ? <Autopilot /> : (<>
       {dbError && (
         <div className="bg-red-50 border border-red-100 text-red-600 text-sm rounded-2xl px-4 py-3 mb-4">{dbError}</div>
       )}
@@ -375,6 +387,8 @@ export default function OutreachPage() {
           })}
         </div>
       )}
+
+      </>)}
 
       {/* Detail modal */}
       {detail && (

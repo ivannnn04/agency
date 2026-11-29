@@ -1,0 +1,867 @@
+import crypto from 'crypto'
+import supabaseAdmin from '@/lib/supabaseAdmin'
+import { sendPushTo } from '@/lib/pushServer'
+import { getSettings, getMarker, setMarker, type OutreachSettings } from './settings'
+import { ruleFilter, scamMatch, parseBudgetUsd, costRange } from './filter'
+import { scoreJob, writeBid, writeFollowup, AiError, type CaseRow } from './ai'
+import { validateMessage, firstNameOf } from './validate'
+import { notify, esc, type Buttons } from './telegram'
+import { ensureLead, SOURCE_LABEL } from './leads'
+
+// The brain of the outreach autopilot. The extension in each account only
+// reads pages and presses buttons; every decision is made here.
+
+export interface Account {
+  id: string
+  platform: 'dribbble' | 'behance'
+  handle: string
+  owner_name: string | null
+  sender_name: string | null
+  voice: 'we' | 'i'
+  status: 'active' | 'paused'
+  pause_reason: string | null
+  paused_until: string | null
+  auto_send: boolean
+  daily_limit: number
+  followup_daily_limit: number
+  min_credits: number
+  credits: number | null
+  test_passed: boolean
+  last_seen_at: string | null
+  last_scan_at: string | null
+  ext_version: string | null
+}
+
+export interface Job {
+  id: string
+  platform: string
+  external_id: string
+  url: string | null
+  title: string | null
+  brief: string | null
+  budget_text: string | null
+  budget_usd: number | null
+  client_name: string | null
+  status: string
+  reject_reason: string | null
+  score: number | null
+  score_reason: string | null
+  account_id: string | null
+  proposal_id: string | null
+  bid_text: string | null
+  bid_attempts: number
+  bid_problem: string | null
+  telegram_message_id: number | null
+  created_at: string
+  updated_at: string
+}
+
+const now = () => new Date().toISOString()
+const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString()
+const PLATFORM_HOSTS: Record<string, RegExp> = {
+  dribbble: /^https:\/\/(www\.)?dribbble\.com\//,
+  behance: /^https:\/\/(www\.)?behance\.net\//,
+}
+export const platformUrl = (platform: string, url: string | null | undefined) =>
+  !!url && (PLATFORM_HOSTS[platform]?.test(url) ?? false)
+
+export const hashToken = (t: string) => crypto.createHash('sha256').update(t).digest('hex')
+
+export async function accountFromRequest(req: Request): Promise<Account | null> {
+  const h = req.headers.get('authorization') ?? ''
+  const token = h.startsWith('Bearer ') ? h.slice(7).trim() : ''
+  if (token.length < 20) return null
+  const { data } = await supabaseAdmin.from('outreach_accounts').select('*').eq('token_hash', hashToken(token)).maybeSingle()
+  return (data as Account) ?? null
+}
+
+export async function logEvent(kind: string, message: string, ids: { account?: string | null; job?: string | null } = {}, data?: unknown) {
+  await supabaseAdmin.from('outreach_events').insert({
+    kind, message: message.slice(0, 2000), account_id: ids.account ?? null, job_id: ids.job ?? null, data: data ?? null,
+  })
+}
+
+const accLabel = (a: Pick<Account, 'platform' | 'handle'>) => `${SOURCE_LABEL[a.platform] ?? a.platform} · ${esc(a.handle)}`
+
+// ---------------------------------------------------------------- pairing --
+
+export async function pairAccount(code: string, extVersion?: string) {
+  const c = code.trim().toUpperCase()
+  if (c.length < 6) return null
+  const { data: acc } = await supabaseAdmin
+    .from('outreach_accounts')
+    .select('*')
+    .eq('pair_code', c)
+    .gt('pair_code_expires', now())
+    .maybeSingle()
+  if (!acc) return null
+  const token = crypto.randomBytes(32).toString('base64url')
+  await supabaseAdmin.from('outreach_accounts').update({
+    token_hash: hashToken(token), pair_code: null, pair_code_expires: null,
+    last_seen_at: now(), ext_version: extVersion ?? null,
+  }).eq('id', acc.id)
+  await logEvent('paired', 'Розширення підключено', { account: acc.id })
+  await notify(`🔌 Розширення підключено: ${accLabel(acc as Account)}`)
+  return { token, account: acc as Account }
+}
+
+// ------------------------------------------------------------ stop events --
+
+export async function pauseAccount(acc: Account, kind: string, message: string) {
+  const s = await getSettings()
+  const rate = /rate|429|too many/i.test(kind + message)
+  const until = rate ? new Date(Date.now() + s.rate_limit_pause_hours * 3600_000).toISOString() : null
+  await supabaseAdmin.from('outreach_accounts').update({
+    status: 'paused', pause_reason: `${kind}: ${message}`.slice(0, 300), paused_until: until,
+  }).eq('id', acc.id)
+  await logEvent('stop', `${kind}: ${message}`, { account: acc.id })
+  await notify(
+    `⛔️ <b>Стоп-подія</b> — ${accLabel(acc)}\n${esc(kind)}: ${esc(message)}\n\n` +
+    (until
+      ? `Акаунт на паузі до ${new Date(until).toLocaleString('uk-UA', { timeZone: 'Europe/Kyiv' })}, потім продовжить сам.`
+      : 'Акаунт на паузі. Пройди перевірку / увійди руками в цьому Chrome, потім надішли /resume.') +
+    '\nІнші акаунти працюють далі.',
+    { urgent: true },
+  )
+}
+
+async function resumeIfDue(acc: Account): Promise<Account> {
+  if (acc.status !== 'paused' || !acc.paused_until || acc.paused_until > now()) return acc
+  await supabaseAdmin.from('outreach_accounts').update({ status: 'active', pause_reason: null, paused_until: null }).eq('id', acc.id)
+  await notify(`▶️ ${accLabel(acc)} — пауза після ліміту минула, продовжую.`)
+  return { ...acc, status: 'active', pause_reason: null, paused_until: null }
+}
+
+// ------------------------------------------------------------ heartbeat ----
+
+export async function heartbeat(acc: Account, extVersion?: string) {
+  const offline = await getMarker(`offline_${acc.id}`)
+  await supabaseAdmin.from('outreach_accounts').update({ last_seen_at: now(), ext_version: extVersion ?? acc.ext_version }).eq('id', acc.id)
+  if (offline) {
+    await setMarker(`offline_${acc.id}`, '')
+    await notify(`✅ ${accLabel(acc)} — розширення знову на зв'язку.`)
+  }
+  acc = await resumeIfDue(acc)
+  const s = await getSettings()
+  return {
+    account: { id: acc.id, platform: acc.platform, handle: acc.handle, status: acc.status, pause_reason: acc.pause_reason },
+    selectors: s.selectors[acc.platform] ?? {},
+  }
+}
+
+// --------------------------------------------------------------- intake ----
+
+export interface ExtJob {
+  external_id: string
+  url?: string
+  title?: string
+  brief?: string
+  budget_text?: string
+  client_name?: string
+  raw?: unknown
+}
+
+export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number | null) {
+  await supabaseAdmin.from('outreach_accounts').update({
+    last_scan_at: now(), last_seen_at: now(), ...(credits != null ? { credits } : {}),
+  }).eq('id', acc.id)
+
+  const rows = jobs
+    .filter(j => j.external_id && (j.brief || j.title))
+    .slice(0, 60)
+    .map(j => ({
+      platform: acc.platform,
+      external_id: String(j.external_id).slice(0, 120),
+      url: platformUrl(acc.platform, j.url) ? j.url!.slice(0, 500) : null,
+      title: j.title?.slice(0, 300) ?? null,
+      brief: j.brief?.slice(0, 12000) ?? null,
+      budget_text: j.budget_text?.slice(0, 120) ?? null,
+      budget_usd: parseBudgetUsd(j.budget_text),
+      client_name: j.client_name?.slice(0, 120) ?? null,
+      account_id: acc.id,
+      raw: j.raw ?? null,
+    }))
+  let fresh = 0
+  if (rows.length > 0) {
+    // Seen before (by this or another account) → ignored; one job, one bid
+    const { data } = await supabaseAdmin
+      .from('outreach_jobs')
+      .upsert(rows, { onConflict: 'platform,external_id', ignoreDuplicates: true })
+      .select('id')
+    fresh = data?.length ?? 0
+  }
+  await logEvent('scan', `Дошка прочитана: ${rows.length} карток, нових ${fresh}${credits != null ? `, кредитів ${credits}` : ''}`, { account: acc.id })
+
+  if (credits != null && credits <= acc.min_credits) {
+    const day = now().slice(0, 10)
+    if ((await getMarker(`credits_${acc.id}`)) !== day) {
+      await setMarker(`credits_${acc.id}`, day)
+      await notify(`🪙 Мало кредитів: ${accLabel(acc)} — лишилось ${credits} (поріг ${acc.min_credits}). Автовідправка для акаунта стоїть.`)
+    }
+  }
+  return { seen: rows.length, fresh }
+}
+
+// ---------------------------------------------------------- processing -----
+
+async function casesFor(accountId: string | null): Promise<CaseRow[]> {
+  let q = supabaseAdmin.from('outreach_cases').select('id, title, client, fits, url, proof').eq('active', true)
+  q = accountId ? q.or(`account_id.is.null,account_id.eq.${accountId}`) : q.is('account_id', null)
+  const { data } = await q.limit(40)
+  return (data ?? []) as CaseRow[]
+}
+
+async function getAccount(id: string | null): Promise<Account | null> {
+  if (!id) return null
+  const { data } = await supabaseAdmin.from('outreach_accounts').select('*').eq('id', id).maybeSingle()
+  return (data as Account) ?? null
+}
+
+async function setJob(id: string, patch: Partial<Job>) {
+  await supabaseAdmin.from('outreach_jobs').update({ ...patch, updated_at: now() }).eq('id', id)
+}
+
+async function aiTrouble(e: AiError) {
+  if (e.kind !== 'limit' && e.kind !== 'billing') return
+  const slot = String(Math.floor(Date.now() / (6 * 3600_000)))
+  if ((await getMarker('ai_alert')) === slot) return
+  await setMarker('ai_alert', slot)
+  await notify(
+    e.kind === 'billing'
+      ? `🧠 <b>Claude недоступний</b>: закінчився баланс API або немає ключа.\n${esc(e.message).slice(0, 300)}\nДжоби чекають і обробляться, щойно баланс поповниться.`
+      : `🧠 Claude перевантажений / ліміт запитів. Спробую ще на наступних проходах, нічого не губиться.`,
+    { urgent: true },
+  )
+}
+
+// Jobs that wait: new ones, retries after a Claude failure (with backoff),
+// and stuck "processing" rows (a function that died mid-way)
+export async function processPending(timeBudgetMs = 200_000) {
+  const started = Date.now()
+  await supabaseAdmin.from('outreach_jobs').update({ status: 'new' }).eq('status', 'processing').lt('updated_at', hoursAgo(0.2))
+  const { data: jobs } = await supabaseAdmin
+    .from('outreach_jobs')
+    .select('*')
+    .eq('status', 'new')
+    .order('created_at', { ascending: true })
+    .limit(12)
+  let done = 0
+  for (const job of (jobs ?? []) as Job[]) {
+    if (Date.now() - started > timeBudgetMs) break
+    if (job.bid_attempts > 0 && new Date(job.updated_at).getTime() > Date.now() - job.bid_attempts * 10 * 60_000) continue
+    // claim it: two parallel ticks never process the same job twice
+    const { data: claimed } = await supabaseAdmin
+      .from('outreach_jobs').update({ status: 'processing', updated_at: now() })
+      .eq('id', job.id).eq('status', 'new').select('id')
+    if (!claimed?.length) continue
+    try {
+      await processJob(job)
+    } catch (e) {
+      if (e instanceof AiError) {
+        await aiTrouble(e)
+        const attempts = job.bid_attempts + 1
+        if (attempts >= 4) {
+          await setJob(job.id, { status: 'card', bid_attempts: attempts, bid_problem: `Claude не відповів: ${e.message}`.slice(0, 300) })
+          await sendCard({ ...job, bid_problem: `Claude не відповів: ${e.message}` })
+        } else {
+          await setJob(job.id, { status: 'new', bid_attempts: attempts, bid_problem: e.message.slice(0, 300) })
+        }
+      } else {
+        await setJob(job.id, { status: 'new', bid_attempts: job.bid_attempts + 1, bid_problem: (e as Error).message?.slice(0, 300) })
+        await logEvent('error', `Обробка джоби: ${(e as Error).message}`, { job: job.id })
+      }
+    }
+    done++
+  }
+  return done
+}
+
+async function processJob(job: Job, opts: { rewrite?: string } = {}) {
+  const s = await getSettings()
+  const acc = await getAccount(job.account_id)
+
+  if (!opts.rewrite) {
+    // 1. rules
+    const rule = ruleFilter(job, { stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd })
+    if (!rule.pass) {
+      await setJob(job.id, { status: rule.scam ? 'scam' : 'rejected', reject_reason: rule.reason ?? null })
+      return
+    }
+    // 2. scam memory: like a job the admin marked as scam
+    const { data: scams } = await supabaseAdmin
+      .from('outreach_jobs').select('id, title, brief, external_id').eq('status', 'scam').neq('id', job.id)
+      .order('updated_at', { ascending: false }).limit(200)
+    const hit = scamMatch(`${job.title ?? ''} ${job.brief ?? ''}`,
+      (scams ?? []).map(x => ({ id: x.id, text: `${x.title ?? ''} ${x.brief ?? ''}`, n: String(x.external_id) })))
+    if (hit) {
+      await setJob(job.id, { status: 'rejected', reject_reason: `скам: схоже на джобу №${hit.n}` })
+      return
+    }
+    // 3. score (cheap model) — only sorts and catches non-web jobs
+    if (job.score == null) {
+      const sc = await scoreJob(job, s.identity)
+      job.score = sc.score
+      job.score_reason = sc.reason
+      await setJob(job.id, { score: sc.score, score_reason: sc.reason })
+      if (!sc.website) {
+        await setJob(job.id, { status: 'rejected', reject_reason: `Claude: не про сайт — ${sc.reason}`.slice(0, 300) })
+        return
+      }
+      if (rule.noBudget && !sc.real_company) {
+        await setJob(job.id, { status: 'rejected', reject_reason: 'без бюджету і не схоже на реальну компанію' })
+        return
+      }
+    }
+  }
+
+  // 4. the client's first name — no name, no bid. Ask the extension to read the job page once.
+  const firstName = firstNameOf(job.client_name)
+  if (!firstName) {
+    const { data: tried } = await supabaseAdmin.from('outreach_actions').select('id').eq('job_id', job.id).eq('kind', 'detail').limit(1)
+    if (acc && platformUrl(job.platform, job.url) && !tried?.length) {
+      await supabaseAdmin.from('outreach_actions').insert({
+        account_id: acc.id, kind: 'detail', job_id: job.id, payload: { url: job.url }, approved_via: 'auto',
+      })
+      await setJob(job.id, { status: 'detail' })
+      return
+    }
+    await setJob(job.id, { status: 'card', bid_problem: 'не вдалося прочитати ім\'я клієнта — бід не пишеться' })
+    await sendCard({ ...job, bid_problem: 'не вдалося прочитати ім\'я клієнта' })
+    return
+  }
+
+  // 5. cases
+  const cases = await casesFor(acc?.id ?? null)
+  if (cases.length < 2) {
+    await setJob(job.id, { status: 'card', bid_problem: 'менше двох кейсів — додай кейси в CRM' })
+    await sendCard({ ...job, bid_problem: 'менше двох кейсів у CRM — бід не з чого писати' })
+    return
+  }
+
+  // 6. bid + code check, one more try with the reason
+  let bid = ''
+  let check = { ok: false, problems: [] as string[] }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    bid = await writeBid({
+      job, firstName, cases, leadMagnets: s.lead_magnets, identity: s.identity,
+      voice: acc?.voice ?? 'we', sender: acc?.sender_name ?? null,
+      problem: attempt === 0 ? opts.rewrite : check.problems.join('; '),
+    })
+    check = validateMessage(bid, { kind: 'bid', firstName, cases })
+    if (check.ok) break
+  }
+
+  // 7. send by itself, or a card
+  const blockers = check.ok ? await autoBlockers(job, acc, s) : [`перевірка: ${check.problems.join('; ')}`]
+  if (!opts.rewrite && blockers.length === 0 && acc) {
+    await setJob(job.id, { bid_text: bid, bid_problem: null, status: 'approved' })
+    await queueBid({ ...job, bid_text: bid }, acc, 'auto')
+    return
+  }
+  const problem = blockers.join(' · ')
+  await setJob(job.id, { bid_text: bid, bid_problem: problem, status: 'card' })
+  await sendCard({ ...job, bid_text: bid, bid_problem: problem })
+}
+
+async function autoBlockers(job: Job, acc: Account | null, s: OutreachSettings): Promise<string[]> {
+  const out: string[] = []
+  if (!acc) return ['немає акаунта']
+  if (!s.auto_enabled) out.push('автопілот вимкнено (/auto on)')
+  if (!acc.auto_send) out.push('автовідправка вимкнена для акаунта')
+  if (acc.status !== 'active') out.push('акаунт на паузі')
+  if (!acc.test_passed) out.push('ще не було тестової відправки')
+  if (job.budget_usd == null) out.push('без бюджету')
+  else if (job.budget_usd < s.budget_floor_usd) out.push('бюджет нижче порога')
+  if ((job.score ?? 0) < s.min_score_auto) out.push(`оцінка ${job.score ?? '—'} < ${s.min_score_auto}`)
+  if (acc.credits == null) out.push('кредити невідомі')
+  else if (acc.credits <= acc.min_credits) out.push(`кредитів ${acc.credits} ≤ ${acc.min_credits}`)
+
+  const since = hoursAgo(24)
+  const { count: auto24 } = await supabaseAdmin.from('outreach_actions').select('id', { count: 'exact', head: true })
+    .eq('account_id', acc.id).eq('kind', 'bid').eq('approved_via', 'auto').neq('status', 'cancelled').gte('created_at', since)
+  if ((auto24 ?? 0) >= acc.daily_limit) out.push(`денна стеля ${acc.daily_limit} автобідів`)
+  const { count: autoPass } = await supabaseAdmin.from('outreach_actions').select('id', { count: 'exact', head: true })
+    .eq('account_id', acc.id).eq('kind', 'bid').eq('approved_via', 'auto').neq('status', 'cancelled').gte('created_at', hoursAgo(0.75))
+  if ((autoPass ?? 0) >= s.pass_limit) out.push(`ліміт ${s.pass_limit} за прохід`)
+  const { count: fails } = await supabaseAdmin.from('outreach_actions').select('id', { count: 'exact', head: true })
+    .eq('account_id', acc.id).in('kind', ['bid', 'followup']).eq('status', 'failed').gte('created_at', since)
+  if ((fails ?? 0) >= s.max_failures_24h) out.push(`${fails} невдалих відправок за добу`)
+  if (await repeatClient(job, s)) out.push(`цьому клієнтові вже подавались за ${s.repeat_client_days} днів`)
+  return out
+}
+
+async function repeatClient(job: Job, s: OutreachSettings) {
+  if (!job.client_name) return false
+  const { data } = await supabaseAdmin.from('outreach_proposals').select('id')
+    .eq('source', job.platform).ilike('client_name', job.client_name.replace(/[%_]/g, ''))
+    .gte('sent_at', new Date(Date.now() - s.repeat_client_days * 86400_000).toISOString()).limit(1)
+  return (data?.length ?? 0) > 0
+}
+
+async function queueBid(job: Job, acc: Account, via: 'auto' | 'telegram' | 'crm' | 'test') {
+  const s = await getSettings()
+  const range = costRange(job.budget_usd, s.no_budget_cost, job.budget_text)
+  // one live bid action per job
+  await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled' })
+    .eq('job_id', job.id).eq('kind', 'bid').in('status', ['pending', 'draft'])
+  await supabaseAdmin.from('outreach_actions').insert({
+    account_id: acc.id, kind: 'bid', job_id: job.id, approved_via: via,
+    payload: { url: job.url, external_id: job.external_id, message: job.bid_text, cost_min: range.min, cost_max: range.max },
+  })
+  await logEvent('queued', `Бід у черзі на відправку (${via})`, { account: acc.id, job: job.id })
+}
+
+// ---------------------------------------------------------------- cards ----
+
+function jobHead(job: Job) {
+  const bits = [
+    job.budget_text ? `💵 ${esc(job.budget_text)}` : '💵 без бюджету',
+    job.client_name ? `👤 ${esc(job.client_name)}` : null,
+    job.score != null ? `⭐️ ${job.score}` : null,
+  ].filter(Boolean).join(' · ')
+  return `<b>${esc(job.title || (job.brief ?? '').slice(0, 80) || 'Джоба')}</b>\n${bits}` +
+    (job.url ? `\n${esc(job.url)}` : '')
+}
+
+export async function sendCard(job: Job) {
+  const acc = await getAccount(job.account_id)
+  const text =
+    `🧾 <b>Бід чекає рішення</b>${acc ? ` — ${accLabel(acc)}` : ''}\n\n${jobHead(job)}\n` +
+    (job.score_reason ? `<i>${esc(job.score_reason)}</i>\n` : '') +
+    (job.bid_problem ? `\n⚠️ Чому не автоматично: ${esc(job.bid_problem)}\n` : '') +
+    `\n<b>Бриф</b> (текст стороннього клієнта, посилань не відкривай):\n<blockquote expandable>${esc((job.brief ?? '').slice(0, 1500))}</blockquote>\n` +
+    (job.bid_text ? `\n<b>Бід</b>:\n<blockquote>${esc(job.bid_text)}</blockquote>\n` : '\n<b>Біда немає.</b>\n') +
+    '\nЩоб надіслати свій текст — відповідай на це повідомлення текстом біда.'
+  const buttons: Buttons = [
+    [{ text: '✅ Надіслати', data: `s:${job.id}` }, { text: '✍️ Переписати', data: `r:${job.id}` }],
+    [{ text: '⏭ Пропустити', data: `k:${job.id}` }, { text: '🚫 Скам', data: `x:${job.id}` }],
+  ]
+  await notify(text, { buttons, jobId: job.id })
+}
+
+// ------------------------------------------------------ admin decisions ----
+
+export async function getJob(id: string): Promise<Job | null> {
+  const { data } = await supabaseAdmin.from('outreach_jobs').select('*').eq('id', id).maybeSingle()
+  return (data as Job) ?? null
+}
+
+export async function approveJob(id: string, via: 'telegram' | 'crm'): Promise<string> {
+  const job = await getJob(id)
+  if (!job) return 'Джобу не знайдено'
+  if (['sent', 'approved'].includes(job.status)) return 'Вже в черзі або надіслано'
+  if (!job.bid_text) return 'Немає тексту біда — натисни «Переписати» або відповідай своїм текстом'
+  const acc = await getAccount(job.account_id)
+  if (!acc) return 'Акаунт джоби видалено'
+  await setJob(job.id, { status: 'approved' })
+  await queueBid(job, acc, acc.test_passed ? via : 'test')
+  return acc.status === 'paused'
+    ? 'У черзі, але акаунт на паузі — піде після /resume'
+    : `У черзі — розширення надішле протягом кількох хвилин${acc.test_passed ? '' : ' (це тестова відправка акаунта)'}`
+}
+
+export async function skipJob(id: string, scam = false) {
+  await setJob(id, { status: scam ? 'scam' : 'skipped', reject_reason: scam ? 'позначено як скам' : 'пропущено вручну' })
+  await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled' }).eq('job_id', id).in('status', ['pending', 'draft'])
+}
+
+export async function rewriteJob(id: string, note = 'the admin asked for a fresh, different draft') {
+  const job = await getJob(id)
+  if (!job) return 'Джобу не знайдено'
+  if (job.status === 'sent') return 'Вже надіслано'
+  try {
+    await processJob(job, { rewrite: note })
+    return 'Новий варіант — нижче'
+  } catch (e) {
+    if (e instanceof AiError) await aiTrouble(e)
+    return `Не вдалося: ${(e as Error).message}`
+  }
+}
+
+// The admin replied to a card with their own text
+export async function setManualBid(id: string, text: string) {
+  const job = await getJob(id)
+  if (!job) return
+  const cases = await casesFor(job.account_id)
+  const first = firstNameOf(job.client_name) ?? ''
+  const check = validateMessage(text, { kind: 'bid', firstName: first, cases })
+  const problem = check.ok ? 'твій текст — пройшов перевірку' : `твій текст, зауваження перевірки: ${check.problems.join('; ')}`
+  await setJob(id, { bid_text: text.slice(0, 4000), bid_problem: problem, status: job.status === 'sent' ? 'sent' : 'card' })
+  await sendCard({ ...job, bid_text: text, bid_problem: problem })
+}
+
+// ------------------------------------------------- extension: the queue ----
+
+export async function sweepStale() {
+  const { data: stale } = await supabaseAdmin.from('outreach_actions')
+    .select('id, account_id, job_id, kind').eq('status', 'taken').lt('taken_at', hoursAgo(0.25))
+  for (const a of stale ?? []) {
+    await supabaseAdmin.from('outreach_actions').update({ status: 'failed', error: 'розширення не відзвітувало — невідомо, чи надіслано' }).eq('id', a.id)
+    if (a.kind === 'bid' && a.job_id) {
+      await setJob(a.job_id, { status: 'failed', bid_problem: 'невідомо, чи надіслано — перевір на майданчику' })
+      await notify(`❓ Бід міг піти, а міг і ні: розширення не відзвітувало 15 хв. Перевір переписку на майданчику. Повторно не надсилаю.`)
+    } else if (a.kind === 'detail' && a.job_id) {
+      await setJob(a.job_id, { status: 'new' })
+    }
+  }
+}
+
+export async function takeAction(acc: Account) {
+  acc = await resumeIfDue(acc)
+  if (acc.status !== 'active') return null
+  await sweepStale()
+  const { data: rows } = await supabaseAdmin.from('outreach_actions')
+    .select('*').eq('account_id', acc.id).eq('status', 'pending').order('created_at', { ascending: true }).limit(1)
+  const a = rows?.[0]
+  if (!a) return null
+  const { data: took } = await supabaseAdmin.from('outreach_actions')
+    .update({ status: 'taken', taken_at: now(), attempts: (a.attempts ?? 0) + 1 })
+    .eq('id', a.id).eq('status', 'pending').select('id')
+  if (!took?.length) return null
+  return { id: a.id as string, kind: a.kind as string, payload: a.payload as Record<string, unknown> }
+}
+
+export async function recordResult(acc: Account, r: {
+  action_id: string
+  ok: boolean
+  submitted?: boolean       // false = failed BEFORE the final button: safe to retry
+  error?: string
+  stop?: { kind: string; message: string }
+  credits?: number
+  data?: Record<string, unknown>
+}) {
+  const { data: a } = await supabaseAdmin.from('outreach_actions').select('*').eq('id', r.action_id).eq('account_id', acc.id).maybeSingle()
+  if (!a || a.status !== 'taken') return { ok: false, error: 'action not taken by this account' }
+  if (r.credits != null) await supabaseAdmin.from('outreach_accounts').update({ credits: r.credits }).eq('id', acc.id)
+  if (r.stop) await pauseAccount(acc, r.stop.kind, r.stop.message)
+
+  if (!r.ok) {
+    const retry = r.submitted === false && (a.attempts ?? 1) < 3
+    await supabaseAdmin.from('outreach_actions').update({
+      status: retry ? 'pending' : 'failed', error: (r.error ?? 'error').slice(0, 500), taken_at: null,
+    }).eq('id', a.id)
+    await logEvent('send_failed', `${a.kind}: ${r.error ?? 'error'}`, { account: acc.id, job: a.job_id }, r.data)
+    if (!retry && a.kind === 'bid' && a.job_id) {
+      await setJob(a.job_id, { status: 'failed', bid_problem: r.error?.slice(0, 300) ?? 'error' })
+      const job = await getJob(a.job_id)
+      await notify(`❌ <b>Не надіслано</b> — ${accLabel(acc)}\n${job ? jobHead(job) : ''}\nПричина: ${esc(r.error ?? 'невідомо')}` +
+        (r.submitted !== false ? '\nМожливо, форма все ж пішла — перевір на майданчику.' : ''))
+    } else if (!retry && a.kind === 'followup') {
+      await notify(`❌ Фолоуап не надіслано — ${accLabel(acc)}: ${esc(r.error ?? 'невідомо')}`)
+    } else if (!retry && a.kind === 'detail' && a.job_id) {
+      await setJob(a.job_id, { status: 'new' })
+    }
+    return { ok: true }
+  }
+
+  await supabaseAdmin.from('outreach_actions').update({ status: 'done', done_at: now(), error: null }).eq('id', a.id)
+
+  if (a.kind === 'detail' && a.job_id) {
+    const d = r.data ?? {}
+    const patch: Partial<Job> = { status: 'new' }
+    if (d.client_name) patch.client_name = String(d.client_name).slice(0, 120)
+    if (d.brief && String(d.brief).length > 40) patch.brief = String(d.brief).slice(0, 12000)
+    if (d.budget_text) { patch.budget_text = String(d.budget_text).slice(0, 120); patch.budget_usd = parseBudgetUsd(String(d.budget_text)) }
+    if (d.title) patch.title = String(d.title).slice(0, 300)
+    await setJob(a.job_id, patch)
+    return { ok: true }
+  }
+
+  if (a.kind === 'bid' && a.job_id) {
+    const job = await getJob(a.job_id)
+    if (!job) return { ok: true }
+    const s = await getSettings()
+    const isTest = a.approved_via === 'test'
+    const { data: prop } = await supabaseAdmin.from('outreach_proposals').insert({
+      source: acc.platform,
+      job_title: (job.title || (job.brief ?? '').slice(0, 90) || 'Dribbble brief').slice(0, 300),
+      job_url: job.url,
+      client_name: job.client_name,
+      budget: job.budget_text,
+      cover_letter: String((a.payload as { message?: string }).message ?? job.bid_text ?? ''),
+      sent_at: now(),
+      account_id: acc.id,
+      job_id: job.id,
+      approved_via: a.approved_via,
+      last_our_message_at: now(),
+      next_followup_at: isTest ? null : new Date(Date.now() + s.followup_days[0] * 86400_000).toISOString(),
+    }).select('id').single()
+    await setJob(job.id, { status: 'sent', proposal_id: prop?.id ?? null })
+    if (isTest && !acc.test_passed) await supabaseAdmin.from('outreach_accounts').update({ test_passed: true }).eq('id', acc.id)
+    await logEvent('sent', `Бід надіслано (${a.approved_via})`, { account: acc.id, job: job.id })
+    const firstCase = /https?:\/\/\S+/.exec(job.bid_text ?? '')?.[0]
+    await notify(
+      `${a.approved_via === 'auto' ? '🤖 Надіслано автоматично' : '📨 Надіслано'}${isTest ? ' (тестова відправка — пройдена ✅)' : ''} — ${accLabel(acc)}\n` +
+      `${jobHead(job)}\nПерший кейс: ${esc(firstCase ?? '—')}\nКредитів лишилось: ${r.credits ?? acc.credits ?? '—'}`,
+    )
+    return { ok: true }
+  }
+
+  if (a.kind === 'followup' && a.proposal_id) {
+    const s = await getSettings()
+    const stage = Number((a.payload as { stage?: number }).stage ?? 1)
+    const { data: p } = await supabaseAdmin.from('outreach_proposals').select('sent_at').eq('id', a.proposal_id).maybeSingle()
+    const next = stage < 3 && p ? new Date(new Date(p.sent_at).getTime() + s.followup_days[stage] * 86400_000) : null
+    await supabaseAdmin.from('outreach_proposals').update({
+      followup_stage: stage, last_our_message_at: now(),
+      next_followup_at: next && next.getTime() > Date.now() ? next.toISOString() : next ? new Date(Date.now() + 86400_000).toISOString() : null,
+    }).eq('id', a.proposal_id)
+    await logEvent('followup_sent', `Фолоуап ${stage} надіслано`, { account: acc.id, job: a.job_id })
+    await notify(`🔁 Фолоуап ${stage} надіслано — ${accLabel(acc)}\n<blockquote>${esc(String((a.payload as { message?: string }).message ?? ''))}</blockquote>`)
+  }
+  return { ok: true }
+}
+
+// ------------------------------------------------------------ follow-ups ---
+
+export async function planFollowups(timeBudgetMs = 60_000) {
+  const started = Date.now()
+  const s = await getSettings()
+  const { data: due } = await supabaseAdmin.from('outreach_proposals')
+    .select('id, account_id, job_id, client_name, cover_letter, followup_stage, last_our_message_at, thread_url, job_title, status, approved_via')
+    .not('account_id', 'is', null).eq('status', 'sent').lt('followup_stage', 3)
+    .lte('next_followup_at', now()).not('thread_url', 'is', null)
+    .order('next_followup_at', { ascending: true }).limit(20)
+  const perAccount = new Set<string>()
+  for (const p of due ?? []) {
+    if (Date.now() - started > timeBudgetMs) break
+    if (p.approved_via === 'test' || perAccount.has(p.account_id)) continue
+    if (p.last_our_message_at && p.last_our_message_at > hoursAgo(s.followup_gap_hours)) continue
+    const acc = await getAccount(p.account_id)
+    if (!acc || acc.status !== 'active') continue
+    const { count: open } = await supabaseAdmin.from('outreach_actions').select('id', { count: 'exact', head: true })
+      .eq('account_id', acc.id).eq('kind', 'followup').in('status', ['pending', 'taken', 'draft'])
+    if ((open ?? 0) > 0) continue
+    const { count: today } = await supabaseAdmin.from('outreach_actions').select('id', { count: 'exact', head: true })
+      .eq('account_id', acc.id).eq('kind', 'followup').neq('status', 'cancelled').gte('created_at', hoursAgo(24))
+    if ((today ?? 0) >= acc.followup_daily_limit) continue
+    perAccount.add(acc.id)
+
+    const stage = (p.followup_stage + 1) as 1 | 2 | 3
+    const job = p.job_id ? await getJob(p.job_id) : null
+    const firstName = firstNameOf(p.client_name)
+    if (!firstName || !platformUrl(acc.platform, p.thread_url)) continue
+    const cases = await casesFor(acc.id)
+    const { data: prev } = await supabaseAdmin.from('outreach_actions').select('payload')
+      .eq('proposal_id', p.id).eq('kind', 'followup').eq('status', 'done')
+    const used = [p.cover_letter, ...(prev ?? []).map(x => String((x.payload as { message?: string }).message ?? ''))].join('\n---\n')
+    let text = ''
+    let check = { ok: false, problems: [] as string[] }
+    try {
+      for (let i = 0; i < 2; i++) {
+        text = await writeFollowup({
+          stage, job: job ?? { title: p.job_title, brief: '' }, firstName, usedText: used, cases,
+          identity: s.identity, voice: acc.voice, sender: acc.sender_name, problem: i ? check.problems.join('; ') : undefined,
+        })
+        check = validateMessage(text, { kind: `fu${stage}` as 'fu1', firstName, cases })
+        if (check.ok) break
+      }
+    } catch (e) {
+      if (e instanceof AiError) await aiTrouble(e)
+      continue
+    }
+    const auto = check.ok && s.followups_auto && s.auto_enabled && acc.auto_send
+    const { data: act } = await supabaseAdmin.from('outreach_actions').insert({
+      account_id: acc.id, kind: 'followup', job_id: p.job_id, proposal_id: p.id,
+      approved_via: auto ? 'auto' : null, status: auto ? 'pending' : 'draft',
+      payload: { thread_url: p.thread_url, message: text, stage },
+    }).select('id').single()
+    if (!auto && act) {
+      await notify(
+        `🔁 <b>Фолоуап ${stage} чекає рішення</b> — ${accLabel(acc)}\n${esc(p.client_name)} · ${esc(p.job_title)}\n` +
+        (check.ok ? '' : `⚠️ ${esc(check.problems.join('; '))}\n`) +
+        `<blockquote>${esc(text)}</blockquote>`,
+        { buttons: [[{ text: '✅ Надіслати', data: `fa:${act.id}` }, { text: '⏭ Пропустити', data: `fx:${act.id}` }]] },
+      )
+    }
+  }
+}
+
+export async function decideFollowup(actionId: string, send: boolean) {
+  const { data: a } = await supabaseAdmin.from('outreach_actions').select('id, status, proposal_id').eq('id', actionId).maybeSingle()
+  if (!a || a.status !== 'draft') return 'Вже вирішено'
+  if (send) {
+    await supabaseAdmin.from('outreach_actions').update({ status: 'pending', approved_via: 'telegram' }).eq('id', a.id)
+    return 'Фолоуап у черзі'
+  }
+  await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled' }).eq('id', a.id)
+  // skipped → move on to the next stage date
+  const s = await getSettings()
+  const { data: p } = await supabaseAdmin.from('outreach_proposals').select('followup_stage, sent_at').eq('id', a.proposal_id).maybeSingle()
+  if (p) {
+    const stage = p.followup_stage + 1
+    const next = stage < 3 ? new Date(new Date(p.sent_at).getTime() + s.followup_days[stage] * 86400_000).toISOString() : null
+    await supabaseAdmin.from('outreach_proposals').update({ followup_stage: stage, next_followup_at: next }).eq('id', a.proposal_id)
+  }
+  return 'Пропущено'
+}
+
+// --------------------------------------------------------- inbox / replies --
+
+export interface InboxRow { thread_id?: string; thread_url: string; name?: string; time?: string; preview?: string }
+
+export async function handleInbox(acc: Account, rows: InboxRow[]) {
+  await supabaseAdmin.from('outreach_accounts').update({ last_seen_at: now() }).eq('id', acc.id)
+  const open: string[] = []
+  for (const row of rows.slice(0, 30)) {
+    if (!platformUrl(acc.platform, row.thread_url)) continue
+    let { data: p } = await supabaseAdmin.from('outreach_proposals')
+      .select('id, thread_seen_at, sent_at, client_name').eq('account_id', acc.id).eq('thread_url', row.thread_url).maybeSingle()
+    if (!p && row.name) {
+      // a fresh bid's thread: match by the client's name, only when exactly one fits
+      const { data: cands } = await supabaseAdmin.from('outreach_proposals')
+        .select('id, thread_seen_at, sent_at, client_name').eq('account_id', acc.id).is('thread_url', null)
+        .gte('sent_at', new Date(Date.now() - 45 * 86400_000).toISOString())
+      const name = row.name.trim().toLowerCase()
+      const fit = (cands ?? []).filter(c => {
+        const cn = (c.client_name ?? '').trim().toLowerCase()
+        return cn && (cn === name || cn.split(/\s+/)[0] === name.split(/\s+/)[0])
+      })
+      if (fit.length === 1) {
+        p = fit[0]
+        await supabaseAdmin.from('outreach_proposals').update({ thread_url: row.thread_url }).eq('id', p.id)
+      }
+    }
+    if (!p) continue
+    const t = row.time ? new Date(row.time).getTime() : NaN
+    const seen = new Date(p.thread_seen_at ?? p.sent_at).getTime()
+    if (Number.isFinite(t) && t > seen + 60_000) open.push(row.thread_url)
+  }
+  return { open: open.slice(0, 4) }
+}
+
+const normText = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').replace(/[^\p{L}\p{N} ]/gu, '').trim()
+
+export async function handleThread(acc: Account, t: {
+  thread_url: string
+  time?: string
+  messages: { author: 'client' | 'us'; text: string }[]
+}) {
+  if (!platformUrl(acc.platform, t.thread_url)) return { ok: false }
+  const { data: p } = await supabaseAdmin.from('outreach_proposals')
+    .select('*').eq('account_id', acc.id).eq('thread_url', t.thread_url).maybeSingle()
+  if (!p) return { ok: false }
+  const { data: sentFus } = await supabaseAdmin.from('outreach_actions').select('payload')
+    .eq('proposal_id', p.id).eq('kind', 'followup').eq('status', 'done')
+  const ours = [p.cover_letter, ...(sentFus ?? []).map(x => String((x.payload as { message?: string }).message ?? ''))]
+    .map(x => normText(String(x ?? ''))).filter(Boolean)
+
+  const fresh: string[] = []
+  for (const m of t.messages.slice(-30)) {
+    if (m.author !== 'client') continue
+    const text = String(m.text ?? '').trim().slice(0, 10000)
+    if (!text) continue
+    // extra guard: a "reply" that equals our own bid / follow-up is not a reply
+    const n = normText(text)
+    if (ours.some(o => o === n || (o.length > 40 && (o.includes(n) || n.includes(o))))) continue
+    const { data: dup } = await supabaseAdmin.from('outreach_replies').select('id').eq('proposal_id', p.id).eq('message', text).maybeSingle()
+    if (dup) continue
+    await supabaseAdmin.from('outreach_replies').insert({ proposal_id: p.id, message: text })
+    fresh.push(text)
+  }
+  const patch: Record<string, unknown> = { thread_seen_at: t.time && Number.isFinite(new Date(t.time).getTime()) ? t.time : now() }
+  if (fresh.length > 0) {
+    Object.assign(patch, {
+      client_reply: fresh[fresh.length - 1], replied_at: now(), next_followup_at: null,
+      ...(p.status === 'sent' ? { status: 'replied' } : {}),
+    })
+    await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled' })
+      .eq('proposal_id', p.id).eq('kind', 'followup').in('status', ['pending', 'draft'])
+  }
+  await supabaseAdmin.from('outreach_proposals').update(patch).eq('id', p.id)
+  if (fresh.length > 0) {
+    await ensureLead(p, fresh.join('\n\n'))
+    if (p.job_id) await logEvent('reply', 'Клієнт відповів', { account: acc.id, job: p.job_id })
+    await sendPushTo(['admin'], {
+      title: `🎉 Відповідь клієнта (${SOURCE_LABEL[acc.platform]})`,
+      body: `${p.client_name ?? p.job_title}: ${fresh[fresh.length - 1]}`,
+      url: '/outreach', tag: `outreach-${p.id}-${Date.now()}`,
+    })
+    await notify(
+      `🎉 <b>Клієнт відповів</b> — ${accLabel(acc)}\n<b>${esc(p.client_name ?? '')}</b> · ${esc(p.job_title)}\n\n` +
+      fresh.map(f => `<blockquote>${esc(f.slice(0, 1500))}</blockquote>`).join('\n') +
+      `\n\n⚠️ Посилання та файли з повідомлення не відкривай. Відповідай сам на майданчику:\n${esc(t.thread_url)}`,
+      { urgent: true },
+    )
+  }
+  return { ok: true, replies: fresh.length }
+}
+
+// ----------------------------------------------------- watchdog / digest ---
+
+export async function watchdog() {
+  const { data: accs } = await supabaseAdmin.from('outreach_accounts').select('*').not('token_hash', 'is', null)
+  for (const acc of (accs ?? []) as Account[]) {
+    await resumeIfDue(acc)
+    const seen = acc.last_seen_at ? new Date(acc.last_seen_at).getTime() : 0
+    if (Date.now() - seen > 30 * 60_000) {
+      if (!(await getMarker(`offline_${acc.id}`))) {
+        await setMarker(`offline_${acc.id}`, now())
+        await notify(
+          `📴 <b>Розширення не на зв'язку</b> 30+ хв — ${accLabel(acc)}\n` +
+          'Перевір, що комп\'ютер не спить, Chrome відкритий і розширення увімкнене. Інші акаунти працюють.',
+          { urgent: true },
+        )
+      }
+      continue
+    }
+    const scanned = acc.last_scan_at ? new Date(acc.last_scan_at).getTime() : 0
+    if (acc.status === 'active' && Date.now() - scanned > 90 * 60_000) {
+      const slot = String(Math.floor(Date.now() / (3 * 3600_000)))
+      if ((await getMarker(`noscan_${acc.id}`)) !== slot) {
+        await setMarker(`noscan_${acc.id}`, slot)
+        await notify(`👀 Дошка не читалась 90+ хв — ${accLabel(acc)}. Розширення живе, але сканування не проходить — глянь журнал у CRM.`)
+      }
+    }
+  }
+  await sweepStale()
+}
+
+export async function digestIfDue() {
+  const s = await getSettings()
+  const last = await getMarker('digest_at')
+  if (last && Date.now() - new Date(last).getTime() < s.digest_hours * 3600_000 - 5 * 60_000) return false
+  await setMarker('digest_at', now())
+  if (!last) return false   // first run only sets the clock
+  const since = last
+  const { data: jobs } = await supabaseAdmin.from('outreach_jobs').select('status, reject_reason').gte('created_at', since)
+  const all = jobs ?? []
+  const reasons = new Map<string, number>()
+  for (const j of all) if (j.status === 'rejected' || j.status === 'scam') {
+    const k = (j.reject_reason ?? 'інше').replace(/\$\d+/g, '$…').split(' — ')[0].slice(0, 60)
+    reasons.set(k, (reasons.get(k) ?? 0) + 1)
+  }
+  const { count: sent } = await supabaseAdmin.from('outreach_proposals').select('id', { count: 'exact', head: true }).gte('sent_at', since)
+  const { count: cards } = await supabaseAdmin.from('outreach_jobs').select('id', { count: 'exact', head: true }).eq('status', 'card')
+  const { count: fuWait } = await supabaseAdmin.from('outreach_proposals').select('id', { count: 'exact', head: true })
+    .eq('status', 'sent').lt('followup_stage', 3).not('next_followup_at', 'is', null)
+  const top = [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, n]) => `  · ${esc(k)} — ${n}`).join('\n')
+  await notify(
+    `📊 <b>Зведення за ${s.digest_hours} год</b>\nПереглянуто джоб: ${all.length}\nВідсіяно: ${all.filter(j => j.status === 'rejected' || j.status === 'scam').length}` +
+    (top ? `\n${top}` : '') +
+    `\nПодано: ${sent ?? 0}\nКарток чекає рішення: ${cards ?? 0}\nФолоуапів чекає строку: ${fuWait ?? 0}`,
+  )
+  return true
+}
+
+// One tick: everything that should happen without anyone pressing anything
+export async function tick(budgetMs = 240_000) {
+  const started = Date.now()
+  const out: Record<string, unknown> = {}
+  try { await watchdog() } catch (e) { out.watchdog = (e as Error).message }
+  try { out.processed = await processPending(Math.max(30_000, budgetMs - 60_000)) } catch (e) { out.process = (e as Error).message }
+  if (Date.now() - started < budgetMs - 40_000) {
+    try { await planFollowups(30_000) } catch (e) { out.followups = (e as Error).message }
+  }
+  try { out.digest = await digestIfDue() } catch (e) { out.digest = (e as Error).message }
+  try { const { flushNotifications } = await import('./telegram'); out.flushed = await flushNotifications() } catch { /* next tick */ }
+  return out
+}
+
+// Ticks started by extension calls are throttled: at most one per 2 minutes
+export async function tickIfIdle() {
+  const last = await getMarker('tick_at')
+  if (last && Date.now() - new Date(last).getTime() < 2 * 60_000) return null
+  await setMarker('tick_at', now())
+  return tick()
+}

@@ -1,0 +1,171 @@
+import crypto from 'crypto'
+import { NextRequest, NextResponse } from 'next/server'
+import supabaseAdmin from '@/lib/supabaseAdmin'
+import { requireAdmin } from '@/lib/adminAuth'
+import { getSettings, setSetting, DEFAULTS } from '@/lib/outreach/settings'
+import { approveJob, skipJob, rewriteJob, setManualBid, tick, decideFollowup } from '@/lib/outreach/engine'
+import { tgApi, notify } from '@/lib/outreach/telegram'
+
+// The CRM side of the outreach autopilot (admin only). The autopilot tables
+// have RLS with no policies, so the browser reads them only through here.
+
+export const maxDuration = 300
+
+const ACCOUNT_COLS = 'id, platform, handle, owner_name, sender_name, voice, status, pause_reason, paused_until, auto_send, ' +
+  'daily_limit, followup_daily_limit, min_credits, credits, test_passed, ext_version, last_seen_at, last_scan_at, created_at, ' +
+  'pair_code, pair_code_expires, token_hash'
+
+const bad = (error: string, status = 400) => NextResponse.json({ error }, { status })
+
+export async function GET(req: NextRequest) {
+  if (!(await requireAdmin())) return bad('Forbidden', 403)
+  const view = req.nextUrl.searchParams.get('view') ?? 'overview'
+
+  if (view === 'overview') {
+    const [accounts, settings, cases] = await Promise.all([
+      supabaseAdmin.from('outreach_accounts').select(ACCOUNT_COLS).order('created_at'),
+      getSettings(),
+      supabaseAdmin.from('outreach_cases').select('*').order('created_at'),
+    ])
+    if (accounts.error) return bad('Запусти міграцію supabase/outreach_autopilot_migration.sql')
+    const since = new Date(Date.now() - 7 * 86400_000).toISOString()
+    const { data: usage } = await supabaseAdmin.from('outreach_ai_usage').select('purpose, model, input_tokens, output_tokens, ok').gte('created_at', since)
+    return NextResponse.json({
+      accounts: (accounts.data ?? []).map(a => {
+        const { token_hash, ...rest } = a as unknown as Record<string, unknown>
+        return { ...rest, paired: !!token_hash }
+      }),
+      settings,
+      defaults: DEFAULTS,
+      cases: cases.data ?? [],
+      usage: usage ?? [],
+      telegram: {
+        token: !!process.env.TELEGRAM_BOT_TOKEN,
+        admin: !!process.env.TELEGRAM_ADMIN_ID,
+        secret: !!process.env.TELEGRAM_WEBHOOK_SECRET,
+      },
+      anthropic: !!process.env.ANTHROPIC_API_KEY,
+    })
+  }
+
+  if (view === 'jobs') {
+    const status = req.nextUrl.searchParams.get('status') ?? 'card'
+    const statuses = status.split(',')
+    const { data, error } = await supabaseAdmin.from('outreach_jobs')
+      .select('id, platform, external_id, url, title, brief, budget_text, budget_usd, client_name, status, reject_reason, score, score_reason, account_id, bid_text, bid_problem, created_at, updated_at')
+      .in('status', statuses).order('created_at', { ascending: false }).limit(200)
+    if (error) return bad(error.message)
+    return NextResponse.json({ jobs: data ?? [] })
+  }
+
+  if (view === 'events') {
+    const { data } = await supabaseAdmin.from('outreach_events').select('*').order('created_at', { ascending: false }).limit(200)
+    const { data: actions } = await supabaseAdmin.from('outreach_actions')
+      .select('id, account_id, kind, job_id, proposal_id, approved_via, status, attempts, error, created_at, done_at, payload')
+      .order('created_at', { ascending: false }).limit(60)
+    return NextResponse.json({ events: data ?? [], actions: actions ?? [] })
+  }
+  return bad('Unknown view')
+}
+
+const ACCOUNT_FIELDS = ['platform', 'handle', 'owner_name', 'sender_name', 'voice', 'auto_send', 'daily_limit', 'followup_daily_limit', 'min_credits', 'status']
+const CASE_FIELDS = ['account_id', 'title', 'client', 'fits', 'url', 'proof', 'active']
+const pick = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k]]))
+
+export async function POST(req: NextRequest) {
+  if (!(await requireAdmin())) return bad('Forbidden', 403)
+  const body = await req.json().catch(() => ({})) as Record<string, unknown>
+  const op = String(body.op ?? '')
+  const id = body.id ? String(body.id) : ''
+
+  switch (op) {
+    case 'account_create': {
+      const row = pick(body, ACCOUNT_FIELDS)
+      if (!row.handle || !['dribbble', 'behance'].includes(String(row.platform))) return bad('Потрібні платформа і нік')
+      const { data, error } = await supabaseAdmin.from('outreach_accounts').insert(row).select('id').single()
+      if (error) return bad(error.message)
+      return NextResponse.json({ ok: true, id: data.id })
+    }
+    case 'account_update': {
+      const patch = pick(body, ACCOUNT_FIELDS)
+      if (patch.status === 'active') Object.assign(patch, { pause_reason: null, paused_until: null })
+      if (patch.status === 'paused') Object.assign(patch, { pause_reason: 'вручну з CRM' })
+      if ('test_passed' in body) patch.test_passed = !!body.test_passed
+      const { error } = await supabaseAdmin.from('outreach_accounts').update(patch).eq('id', id)
+      if (error) return bad(error.message)
+      return NextResponse.json({ ok: true })
+    }
+    case 'account_pair_code': {
+      // 8 characters without look-alikes, valid 15 minutes; re-pairing revokes the old token
+      const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+      const code = Array.from(crypto.randomBytes(8)).map(b => alphabet[b % alphabet.length]).join('')
+      const expires = new Date(Date.now() + 15 * 60_000).toISOString()
+      const { error } = await supabaseAdmin.from('outreach_accounts')
+        .update({ pair_code: code, pair_code_expires: expires, token_hash: null }).eq('id', id)
+      if (error) return bad(error.message)
+      return NextResponse.json({ ok: true, code, expires })
+    }
+    case 'account_delete': {
+      await supabaseAdmin.from('outreach_accounts').delete().eq('id', id)
+      return NextResponse.json({ ok: true })
+    }
+    case 'case_save': {
+      const row = pick(body, CASE_FIELDS)
+      if (row.account_id === '') row.account_id = null
+      if (!id && (!row.title || !row.url)) return bad('Потрібні назва і посилання')
+      if (row.url && !/^https:\/\//.test(String(row.url))) return bad('Посилання має починатися з https://')
+      if (row.proof && /%|\d+x\b/i.test(String(row.proof))) return bad('Рядок-доказ — тільки абсолютні числа, без відсотків і множників')
+      const q = id
+        ? supabaseAdmin.from('outreach_cases').update(row).eq('id', id)
+        : supabaseAdmin.from('outreach_cases').insert(row)
+      const { error } = await q
+      if (error) return bad(error.message)
+      return NextResponse.json({ ok: true })
+    }
+    case 'case_delete': {
+      await supabaseAdmin.from('outreach_cases').delete().eq('id', id)
+      return NextResponse.json({ ok: true })
+    }
+    case 'setting': {
+      const key = String(body.key ?? '')
+      if (!(key in DEFAULTS)) return bad('Unknown setting')
+      await setSetting(key, body.value)
+      return NextResponse.json({ ok: true })
+    }
+    case 'job_approve': return NextResponse.json({ ok: true, message: await approveJob(id, 'crm') })
+    case 'job_skip': await skipJob(id); return NextResponse.json({ ok: true })
+    case 'job_scam': await skipJob(id, true); return NextResponse.json({ ok: true })
+    case 'job_rewrite': return NextResponse.json({ ok: true, message: await rewriteJob(id, body.note ? String(body.note) : undefined) })
+    case 'job_bid': await setManualBid(id, String(body.text ?? '')); return NextResponse.json({ ok: true })
+    case 'job_reconsider': {
+      // a rejected job the admin wants after all → full processing, no filter
+      await supabaseAdmin.from('outreach_jobs').update({ status: 'card', reject_reason: null }).eq('id', id)
+      return NextResponse.json({ ok: true, message: await rewriteJob(id, 'the admin picked this job by hand') })
+    }
+    case 'followup_decide': return NextResponse.json({ ok: true, message: await decideFollowup(id, !!body.send) })
+    case 'tick': return NextResponse.json({ ok: true, result: await tick(200_000) })
+
+    case 'telegram_webhook': {
+      const secret = process.env.TELEGRAM_WEBHOOK_SECRET
+      if (!process.env.TELEGRAM_BOT_TOKEN || !secret) return bad('Додай у Vercel TELEGRAM_BOT_TOKEN і TELEGRAM_WEBHOOK_SECRET, потім Redeploy')
+      const origin = req.nextUrl.origin
+      const r = await tgApi('setWebhook', {
+        url: `${origin}/api/outreach/telegram`,
+        secret_token: secret,
+        allowed_updates: ['message', 'callback_query'],
+        drop_pending_updates: true,
+      })
+      if (!r.ok) return bad(`Telegram: ${r.description}`)
+      await tgApi('setMyCommands', {
+        commands: [
+          ['status', 'стан акаунтів'], ['stats', 'статистика'], ['auto', 'on | off — автовідправка'],
+          ['resume', 'зняти паузу'], ['pause', 'пауза'], ['test', 'скинути тестову відправку'],
+          ['cancel', 'скасувати чергу'], ['tick', 'обробити зараз'],
+        ].map(([command, description]) => ({ command, description })),
+      })
+      await notify('✅ Бот підключено до CRM Gudrix. Надішли /status')
+      return NextResponse.json({ ok: true })
+    }
+  }
+  return bad('Unknown op')
+}

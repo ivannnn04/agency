@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
 
   if (view === 'overview') {
     const [accounts, settings, cases] = await Promise.all([
-      supabaseAdmin.from('outreach_accounts').select(ACCOUNT_COLS).order('created_at'),
+      supabaseAdmin.from('outreach_bot_accounts').select(ACCOUNT_COLS).order('created_at'),
       getSettings(),
       supabaseAdmin.from('outreach_cases').select('*').order('created_at'),
     ])
@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
     case 'account_create': {
       const row = pick(body, ACCOUNT_FIELDS)
       if (!row.handle || !['dribbble', 'behance'].includes(String(row.platform))) return bad('Потрібні платформа і нік')
-      const { data, error } = await supabaseAdmin.from('outreach_accounts').insert(row).select('id').single()
+      const { data, error } = await supabaseAdmin.from('outreach_bot_accounts').insert(row).select('id').single()
       if (error) return bad(error.message)
       return NextResponse.json({ ok: true, id: data.id })
     }
@@ -98,7 +98,7 @@ export async function POST(req: NextRequest) {
       if (patch.status === 'active') Object.assign(patch, { pause_reason: null, paused_until: null })
       if (patch.status === 'paused') Object.assign(patch, { pause_reason: 'вручну з CRM' })
       if ('test_passed' in body) patch.test_passed = !!body.test_passed
-      const { error } = await supabaseAdmin.from('outreach_accounts').update(patch).eq('id', id)
+      const { error } = await supabaseAdmin.from('outreach_bot_accounts').update(patch).eq('id', id)
       if (error) return bad(error.message)
       return NextResponse.json({ ok: true })
     }
@@ -107,13 +107,13 @@ export async function POST(req: NextRequest) {
       const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
       const code = Array.from(crypto.randomBytes(8)).map(b => alphabet[b % alphabet.length]).join('')
       const expires = new Date(Date.now() + 15 * 60_000).toISOString()
-      const { error } = await supabaseAdmin.from('outreach_accounts')
+      const { error } = await supabaseAdmin.from('outreach_bot_accounts')
         .update({ pair_code: code, pair_code_expires: expires, token_hash: null }).eq('id', id)
       if (error) return bad(error.message)
       return NextResponse.json({ ok: true, code, expires })
     }
     case 'account_delete': {
-      await supabaseAdmin.from('outreach_accounts').delete().eq('id', id)
+      await supabaseAdmin.from('outreach_bot_accounts').delete().eq('id', id)
       return NextResponse.json({ ok: true })
     }
     case 'case_save': {

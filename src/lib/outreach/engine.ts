@@ -71,7 +71,7 @@ export async function accountFromRequest(req: Request): Promise<Account | null> 
   const h = req.headers.get('authorization') ?? ''
   const token = h.startsWith('Bearer ') ? h.slice(7).trim() : ''
   if (token.length < 20) return null
-  const { data } = await supabaseAdmin.from('outreach_accounts').select('*').eq('token_hash', hashToken(token)).maybeSingle()
+  const { data } = await supabaseAdmin.from('outreach_bot_accounts').select('*').eq('token_hash', hashToken(token)).maybeSingle()
   return (data as Account) ?? null
 }
 
@@ -89,14 +89,14 @@ export async function pairAccount(code: string, extVersion?: string) {
   const c = code.trim().toUpperCase()
   if (c.length < 6) return null
   const { data: acc } = await supabaseAdmin
-    .from('outreach_accounts')
+    .from('outreach_bot_accounts')
     .select('*')
     .eq('pair_code', c)
     .gt('pair_code_expires', now())
     .maybeSingle()
   if (!acc) return null
   const token = crypto.randomBytes(32).toString('base64url')
-  await supabaseAdmin.from('outreach_accounts').update({
+  await supabaseAdmin.from('outreach_bot_accounts').update({
     token_hash: hashToken(token), pair_code: null, pair_code_expires: null,
     last_seen_at: now(), ext_version: extVersion ?? null,
   }).eq('id', acc.id)
@@ -111,7 +111,7 @@ export async function pauseAccount(acc: Account, kind: string, message: string) 
   const s = await getSettings()
   const rate = /rate|429|too many/i.test(kind + message)
   const until = rate ? new Date(Date.now() + s.rate_limit_pause_hours * 3600_000).toISOString() : null
-  await supabaseAdmin.from('outreach_accounts').update({
+  await supabaseAdmin.from('outreach_bot_accounts').update({
     status: 'paused', pause_reason: `${kind}: ${message}`.slice(0, 300), paused_until: until,
   }).eq('id', acc.id)
   await logEvent('stop', `${kind}: ${message}`, { account: acc.id })
@@ -127,7 +127,7 @@ export async function pauseAccount(acc: Account, kind: string, message: string) 
 
 async function resumeIfDue(acc: Account): Promise<Account> {
   if (acc.status !== 'paused' || !acc.paused_until || acc.paused_until > now()) return acc
-  await supabaseAdmin.from('outreach_accounts').update({ status: 'active', pause_reason: null, paused_until: null }).eq('id', acc.id)
+  await supabaseAdmin.from('outreach_bot_accounts').update({ status: 'active', pause_reason: null, paused_until: null }).eq('id', acc.id)
   await notify(`▶️ ${accLabel(acc)} — пауза після ліміту минула, продовжую.`)
   return { ...acc, status: 'active', pause_reason: null, paused_until: null }
 }
@@ -136,7 +136,7 @@ async function resumeIfDue(acc: Account): Promise<Account> {
 
 export async function heartbeat(acc: Account, extVersion?: string) {
   const offline = await getMarker(`offline_${acc.id}`)
-  await supabaseAdmin.from('outreach_accounts').update({ last_seen_at: now(), ext_version: extVersion ?? acc.ext_version }).eq('id', acc.id)
+  await supabaseAdmin.from('outreach_bot_accounts').update({ last_seen_at: now(), ext_version: extVersion ?? acc.ext_version }).eq('id', acc.id)
   if (offline) {
     await setMarker(`offline_${acc.id}`, '')
     await notify(`✅ ${accLabel(acc)} — розширення знову на зв'язку.`)
@@ -162,7 +162,7 @@ export interface ExtJob {
 }
 
 export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number | null) {
-  await supabaseAdmin.from('outreach_accounts').update({
+  await supabaseAdmin.from('outreach_bot_accounts').update({
     last_scan_at: now(), last_seen_at: now(), ...(credits != null ? { credits } : {}),
   }).eq('id', acc.id)
 
@@ -213,7 +213,7 @@ async function casesFor(accountId: string | null): Promise<CaseRow[]> {
 
 async function getAccount(id: string | null): Promise<Account | null> {
   if (!id) return null
-  const { data } = await supabaseAdmin.from('outreach_accounts').select('*').eq('id', id).maybeSingle()
+  const { data } = await supabaseAdmin.from('outreach_bot_accounts').select('*').eq('id', id).maybeSingle()
   return (data as Account) ?? null
 }
 
@@ -532,7 +532,7 @@ export async function recordResult(acc: Account, r: {
 }) {
   const { data: a } = await supabaseAdmin.from('outreach_actions').select('*').eq('id', r.action_id).eq('account_id', acc.id).maybeSingle()
   if (!a || a.status !== 'taken') return { ok: false, error: 'action not taken by this account' }
-  if (r.credits != null) await supabaseAdmin.from('outreach_accounts').update({ credits: r.credits }).eq('id', acc.id)
+  if (r.credits != null) await supabaseAdmin.from('outreach_bot_accounts').update({ credits: r.credits }).eq('id', acc.id)
   if (r.stop) await pauseAccount(acc, r.stop.kind, r.stop.message)
 
   if (!r.ok) {
@@ -587,7 +587,7 @@ export async function recordResult(acc: Account, r: {
       next_followup_at: isTest ? null : new Date(Date.now() + s.followup_days[0] * 86400_000).toISOString(),
     }).select('id').single()
     await setJob(job.id, { status: 'sent', proposal_id: prop?.id ?? null })
-    if (isTest && !acc.test_passed) await supabaseAdmin.from('outreach_accounts').update({ test_passed: true }).eq('id', acc.id)
+    if (isTest && !acc.test_passed) await supabaseAdmin.from('outreach_bot_accounts').update({ test_passed: true }).eq('id', acc.id)
     await logEvent('sent', `Бід надіслано (${a.approved_via})`, { account: acc.id, job: job.id })
     const firstCase = /https?:\/\/\S+/.exec(job.bid_text ?? '')?.[0]
     await notify(
@@ -701,7 +701,7 @@ export async function decideFollowup(actionId: string, send: boolean) {
 export interface InboxRow { thread_id?: string; thread_url: string; name?: string; time?: string; preview?: string }
 
 export async function handleInbox(acc: Account, rows: InboxRow[]) {
-  await supabaseAdmin.from('outreach_accounts').update({ last_seen_at: now() }).eq('id', acc.id)
+  await supabaseAdmin.from('outreach_bot_accounts').update({ last_seen_at: now() }).eq('id', acc.id)
   const open: string[] = []
   for (const row of rows.slice(0, 30)) {
     if (!platformUrl(acc.platform, row.thread_url)) continue
@@ -790,7 +790,7 @@ export async function handleThread(acc: Account, t: {
 // ----------------------------------------------------- watchdog / digest ---
 
 export async function watchdog() {
-  const { data: accs } = await supabaseAdmin.from('outreach_accounts').select('*').not('token_hash', 'is', null)
+  const { data: accs } = await supabaseAdmin.from('outreach_bot_accounts').select('*').not('token_hash', 'is', null)
   for (const acc of (accs ?? []) as Account[]) {
     await resumeIfDue(acc)
     const seen = acc.last_seen_at ? new Date(acc.last_seen_at).getTime() : 0

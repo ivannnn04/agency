@@ -19,7 +19,7 @@ async function reply(chatId: number, text: string) {
 }
 
 async function accountsMatching(arg: string): Promise<Account[]> {
-  const { data } = await supabaseAdmin.from('outreach_accounts').select('*')
+  const { data } = await supabaseAdmin.from('outreach_bot_accounts').select('*')
   const all = (data ?? []) as Account[]
   if (!arg) return all
   return all.filter(a => a.handle.toLowerCase().includes(arg.toLowerCase()))
@@ -80,12 +80,12 @@ async function command(chatId: number, text: string) {
       const patch = cmd === '/resume'
         ? { status: 'active', pause_reason: null, paused_until: null }
         : { status: 'paused', pause_reason: 'вручну (/pause)', paused_until: null }
-      await supabaseAdmin.from('outreach_accounts').update(patch).in('id', accs.map(a => a.id))
+      await supabaseAdmin.from('outreach_bot_accounts').update(patch).in('id', accs.map(a => a.id))
       return reply(chatId, `${cmd === '/resume' ? '▶️ Знято паузу' : '⏸ На паузі'}: ${accs.map(a => esc(a.handle)).join(', ')}`)
     }
     case '/test': {
       const accs = await accountsMatching(arg)
-      await supabaseAdmin.from('outreach_accounts').update({ test_passed: false }).in('id', accs.map(a => a.id))
+      await supabaseAdmin.from('outreach_bot_accounts').update({ test_passed: false }).in('id', accs.map(a => a.id))
       return reply(chatId, `Тестову відправку скинуто: ${accs.map(a => esc(a.handle)).join(', ') || '—'}. Наступний бід, який ти схвалиш кнопкою, буде тестовим.`)
     }
     case '/cancel': {

@@ -5,8 +5,21 @@
 -- All tables here are read and written by the server only (service role):
 -- RLS is on with NO policies. The admin's CRM reads them through admin APIs.
 
+-- NOTE: "outreach_accounts" already exists in this DB — it holds the lead-gen
+-- account names of the Leads page. The autopilot uses outreach_bot_accounts.
+
+-- If the first version of this migration turned RLS on for the Leads-page
+-- table (it has no policies, so the page lost access) — turn it back off
+do $$
+begin
+  if to_regclass('public.outreach_accounts') is not null
+     and not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'outreach_accounts') then
+    execute 'alter table public.outreach_accounts disable row level security';
+  end if;
+end $$;
+
 -- Each connected account (one Chrome profile with the extension)
-create table if not exists outreach_accounts (
+create table if not exists outreach_bot_accounts (
   id uuid primary key default gen_random_uuid(),
   platform text not null check (platform in ('dribbble', 'behance')),
   handle text not null,                       -- profile nick on the platform
@@ -30,7 +43,7 @@ create table if not exists outreach_accounts (
   last_scan_at timestamptz,
   created_at timestamptz default now()
 );
-alter table outreach_accounts enable row level security;
+alter table outreach_bot_accounts enable row level security;
 
 -- Every job seen on a board, also the rejected ones (with the reason)
 create table if not exists outreach_jobs (
@@ -47,7 +60,7 @@ create table if not exists outreach_jobs (
   reject_reason text,
   score int,
   score_reason text,
-  account_id uuid references outreach_accounts(id) on delete set null,
+  account_id uuid references outreach_bot_accounts(id) on delete set null,
   proposal_id uuid,
   bid_text text,
   bid_attempts int not null default 0,
@@ -64,7 +77,7 @@ alter table outreach_jobs enable row level security;
 -- Cases a bid may use: shots / projects with an optional proof line
 create table if not exists outreach_cases (
   id uuid primary key default gen_random_uuid(),
-  account_id uuid references outreach_accounts(id) on delete cascade,  -- null = every account
+  account_id uuid references outreach_bot_accounts(id) on delete cascade,  -- null = every account
   title text not null,
   client text,                                -- who the client is, up to 6 words
   fits text,                                  -- when the case is a good fit
@@ -81,7 +94,7 @@ alter table outreach_cases enable row level security;
 -- What the extension of an account has to do next: send a bid or a follow-up
 create table if not exists outreach_actions (
   id uuid primary key default gen_random_uuid(),
-  account_id uuid not null references outreach_accounts(id) on delete cascade,
+  account_id uuid not null references outreach_bot_accounts(id) on delete cascade,
   kind text not null check (kind in ('bid', 'followup', 'detail')),
   job_id uuid references outreach_jobs(id) on delete cascade,
   proposal_id uuid,
@@ -100,7 +113,7 @@ alter table outreach_actions enable row level security;
 -- Log: scans, decisions, stop events, sends
 create table if not exists outreach_events (
   id uuid primary key default gen_random_uuid(),
-  account_id uuid references outreach_accounts(id) on delete cascade,
+  account_id uuid references outreach_bot_accounts(id) on delete cascade,
   job_id uuid references outreach_jobs(id) on delete cascade,
   kind text not null,
   message text,
@@ -147,7 +160,7 @@ create table if not exists outreach_ai_usage (
 alter table outreach_ai_usage enable row level security;
 
 -- Sent bids keep using outreach_proposals (the CRM list); they gain links
-alter table outreach_proposals add column if not exists account_id uuid references outreach_accounts(id) on delete set null;
+alter table outreach_proposals add column if not exists account_id uuid references outreach_bot_accounts(id) on delete set null;
 alter table outreach_proposals add column if not exists job_id uuid references outreach_jobs(id) on delete set null;
 alter table outreach_proposals add column if not exists approved_via text;
 alter table outreach_proposals add column if not exists thread_url text;
@@ -155,3 +168,17 @@ alter table outreach_proposals add column if not exists followup_stage int not n
 alter table outreach_proposals add column if not exists next_followup_at timestamptz;
 alter table outreach_proposals add column if not exists last_our_message_at timestamptz;
 alter table outreach_proposals add column if not exists thread_seen_at timestamptz;
+
+-- Installs that ran the first version: point every link to outreach_bot_accounts
+alter table outreach_jobs drop constraint if exists outreach_jobs_account_id_fkey;
+alter table outreach_jobs add constraint outreach_jobs_account_id_fkey foreign key (account_id) references outreach_bot_accounts(id) on delete set null;
+alter table outreach_cases drop constraint if exists outreach_cases_account_id_fkey;
+alter table outreach_cases add constraint outreach_cases_account_id_fkey foreign key (account_id) references outreach_bot_accounts(id) on delete cascade;
+alter table outreach_actions drop constraint if exists outreach_actions_account_id_fkey;
+alter table outreach_actions add constraint outreach_actions_account_id_fkey foreign key (account_id) references outreach_bot_accounts(id) on delete cascade;
+alter table outreach_events drop constraint if exists outreach_events_account_id_fkey;
+alter table outreach_events add constraint outreach_events_account_id_fkey foreign key (account_id) references outreach_bot_accounts(id) on delete cascade;
+alter table outreach_proposals drop constraint if exists outreach_proposals_account_id_fkey;
+alter table outreach_proposals add constraint outreach_proposals_account_id_fkey foreign key (account_id) references outreach_bot_accounts(id) on delete set null;
+
+notify pgrst, 'reload schema';

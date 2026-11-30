@@ -288,7 +288,7 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
 
   if (!opts.rewrite) {
     // 1. rules
-    const rule = ruleFilter(job, { stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd, services: s.services })
+    const rule = ruleFilter(job, { stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd, services: s.services, bidAll: s.bid_all })
     if (!rule.pass) {
       await setJob(job.id, { status: rule.scam ? 'scam' : 'rejected', reject_reason: rule.reason ?? null })
       return
@@ -309,11 +309,11 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
       job.score = sc.score
       job.score_reason = sc.reason
       await setJob(job.id, { score: sc.score, score_reason: sc.reason })
-      if (!sc.website) {
+      if (!sc.website && !s.bid_all) {
         await setJob(job.id, { status: 'rejected', reject_reason: `Claude: не наш профіль — ${sc.reason}`.slice(0, 300) })
         return
       }
-      if (rule.noBudget && !sc.real_company) {
+      if (rule.noBudget && !sc.real_company && !s.bid_all) {
         await setJob(job.id, { status: 'rejected', reject_reason: 'без бюджету і не схоже на реальну компанію' })
         return
       }
@@ -382,9 +382,11 @@ async function autoBlockers(job: Job, acc: Account | null, s: OutreachSettings):
   if (!acc.auto_send) out.push('автовідправка вимкнена для акаунта')
   if (acc.status !== 'active') out.push('акаунт на паузі')
   if (!acc.test_passed) out.push('ще не було тестової відправки')
-  if (job.budget_usd == null) out.push('без бюджету')
-  else if (job.budget_usd < s.budget_floor_usd) out.push('бюджет нижче порога')
-  if ((job.score ?? 0) < s.min_score_auto) out.push(`оцінка ${job.score ?? '—'} < ${s.min_score_auto}`)
+  if (!s.bid_all) {
+    if (job.budget_usd == null) out.push('без бюджету')
+    else if (job.budget_usd < s.budget_floor_usd) out.push('бюджет нижче порога')
+    if ((job.score ?? 0) < s.min_score_auto) out.push(`оцінка ${job.score ?? '—'} < ${s.min_score_auto}`)
+  }
   if (acc.credits == null) out.push('кредити невідомі')
   else if (acc.credits <= acc.min_credits) out.push(`кредитів ${acc.credits} ≤ ${acc.min_credits}`)
 

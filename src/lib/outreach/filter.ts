@@ -62,7 +62,7 @@ const SCAM_HINT: [RegExp, string][] = [
   [/\b(check|cashier'?s check|send you (the )?equipment|purchase (the )?software)\b/i, 'скам: чек / купівля обладнання'],
 ]
 
-export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFloor: number; services?: string[] }):
+export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFloor: number; services?: string[]; bidAll?: boolean }):
   { pass: boolean; reason?: string; scam?: boolean; noBudget?: boolean } {
   const text = `${job.title ?? ''}\n${job.brief ?? ''}`
   if (text.replace(/\s+/g, '').length < 40) return { pass: false, reason: 'сміття: майже немає тексту' }
@@ -71,6 +71,8 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
     const t = topic.trim()
     if (t && text.toLowerCase().includes(t.toLowerCase())) return { pass: false, reason: `стоп-тема: ${t}` }
   }
+  // "Bid on everything": only garbage and scams are kept out
+  if (opts.bidAll) return { pass: true, noBudget: parseBudgetUsd(job.budget_text) == null }
   for (const [re, why] of HARD_NO) if (re.test(text)) return { pass: false, reason: why }
   const on = new Set(opts.services ?? DEFAULT_SERVICES)
   const hits = SERVICES.filter(sv => sv.re.test(text))

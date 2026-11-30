@@ -25,7 +25,7 @@ interface CaseRow {
   kind: string | null; title: string; fits: string | null; url: string; extra_urls: string[] | null; proofs: string[] | null; active: boolean
 }
 type Settings = Record<string, unknown> & {
-  auto_enabled: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; pass_limit: number
+  auto_enabled: boolean; bid_all: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; pass_limit: number
   max_failures_24h: number; repeat_client_days: number; stop_topics: string[]; lead_magnets: string[]; identity: string
   services: string[]
   no_budget_cost: { min: number; max: number }; digest_hours: number; rate_limit_pause_hours: number
@@ -444,6 +444,10 @@ function SettingsTab({ ov, reload }: { ov: Overview; reload: () => void }) {
         <label className="text-xs text-gray-600 flex items-center gap-2">
           <input type="checkbox" checked={s.auto_enabled} onChange={e => put('auto_enabled', e.target.checked)} />
           Автовідправка біда (глобально, те саме що /auto on)
+        </label>
+        <label className="text-xs text-gray-600 flex items-center gap-2 sm:col-span-2">
+          <input type="checkbox" checked={s.bid_all} onChange={e => put('bid_all', e.target.checked)} />
+          <b>Бідатись на все</b> — без порогу бюджету й фільтра послуг (відсіюється тільки скам і порожні брифи)
         </label>
         <label className="text-xs text-gray-600 flex items-center gap-2">
           <input type="checkbox" checked={s.followups_auto} onChange={e => put('followups_auto', e.target.checked)} />

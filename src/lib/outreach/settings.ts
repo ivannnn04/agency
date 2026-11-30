@@ -7,6 +7,7 @@ import { DEFAULT_SERVICES } from './filter'
 
 export interface OutreachSettings {
   auto_enabled: boolean            // global switch (/auto on|off)
+  bid_all: boolean                 // bid on every brief: no budget floor, no service filter, Claude does not reject
   followups_auto: boolean          // follow-ups go out by themselves
   budget_floor_usd: number
   services: string[]               // what we take on (filter.ts SERVICES keys)
@@ -68,6 +69,7 @@ export const DEFAULT_SELECTORS: OutreachSettings['selectors'] = {
 
 export const DEFAULTS: OutreachSettings = {
   auto_enabled: false,
+  bid_all: false,
   followups_auto: true,
   budget_floor_usd: 1000,
   services: DEFAULT_SERVICES,

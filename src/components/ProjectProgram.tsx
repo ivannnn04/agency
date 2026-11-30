@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { CalendarRange, ChevronDown, ChevronRight, Flag, Plus, Trash2 } from 'lucide-react'
-import GanttView, { GanttPhase } from '@/components/GanttView'
+import GanttView, { GanttPhase, GanttSubtask } from '@/components/GanttView'
+import { SUBTASKS_CHANGED } from '@/components/TaskSubtasks'
 
 // The project's programme: overall start and deadline, the roadmap as
 // phases, and every board task on one Gantt chart.
@@ -32,6 +33,47 @@ export default function ProjectProgram({
   const [phases, setPhases] = useState<GanttPhase[]>([])
   const [error, setError] = useState('')
   const [open, setOpen] = useState(true)
+  const [subtasks, setSubtasks] = useState<GanttSubtask[]>([])
+  const [subError, setSubError] = useState('')
+  const taskIdsKey = tasks.map(t => t.id).sort().join(',')
+
+  // Subtasks of the board's tasks, refreshed when one is added / ticked in a task panel
+  useEffect(() => {
+    let alive = true
+    const ids = taskIdsKey ? taskIdsKey.split(',') : []
+    const load = () => {
+      if (ids.length === 0) { setSubtasks([]); return }
+      supabase
+        .from('pm_subtasks')
+        .select('id, task_id, title, start_date, due_date, done, position')
+        .in('task_id', ids)
+        .order('position')
+        .then(({ data, error: e }) => {
+          if (!alive) return
+          if (e) {
+            // Dates not migrated yet: still show the subtasks, without dragging
+            supabase.from('pm_subtasks').select('id, task_id, title, done, position').in('task_id', ids).order('position')
+              .then(({ data: d2 }) => {
+                if (!alive) return
+                setSubError('Щоб розтягувати сабтаски на графіку, запусти міграцію supabase/subtask_dates_migration.sql у Supabase SQL Editor.')
+                setSubtasks((d2 ?? []).map(x => ({ ...x, start_date: null, due_date: null })) as GanttSubtask[])
+              })
+          } else {
+            setSubError('')
+            setSubtasks((data ?? []) as GanttSubtask[])
+          }
+        })
+    }
+    load()
+    window.addEventListener(SUBTASKS_CHANGED, load)
+    return () => { alive = false; window.removeEventListener(SUBTASKS_CHANGED, load) }
+  }, [taskIdsKey])
+
+  async function updateSubtask(id: string, patch: { start_date?: string | null; due_date?: string | null }) {
+    setSubtasks(prev => prev.map(st => (st.id === id ? { ...st, ...patch } : st)))
+    const { error: e } = await supabase.from('pm_subtasks').update(patch).eq('id', id)
+    if (e) setSubError('Не вдалося зберегти дати сабтаски: ' + e.message)
+  }
 
   useEffect(() => {
     supabase
@@ -100,6 +142,7 @@ export default function ProjectProgram({
           </button>
         </div>
         {error && <p className="px-4 pb-2 text-xs text-amber-700">{error}</p>}
+        {subError && <p className="px-4 pb-2 text-xs text-amber-700">{subError}</p>}
 
         {open && !error && (
           <div className="px-4 pb-3 flex flex-col gap-1.5">
@@ -149,6 +192,8 @@ export default function ProjectProgram({
           deadline={deadline}
           doneIds={doneIds}
           onOpenTask={onOpenTask}
+          subtasks={subtasks}
+          onSubtaskUpdate={readOnly || subError ? undefined : updateSubtask}
         />
       </div>
     </div>

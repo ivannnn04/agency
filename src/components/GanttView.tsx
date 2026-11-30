@@ -16,6 +16,15 @@ interface GanttTask {
   priority: string | null
 }
 
+export interface GanttSubtask {
+  id: string
+  task_id: string
+  title: string
+  start_date: string | null
+  due_date: string | null
+  done: boolean
+}
+
 export interface GanttPhase {
   id: string
   title: string
@@ -28,8 +37,9 @@ type DatePatch = { start_date?: string | null; due_date?: string | null }
 
 interface Row {
   key: string
-  kind: 'task' | 'phase'
+  kind: 'task' | 'phase' | 'subtask'
   id: string
+  parentId?: string   // a subtask's task
   title: string
   start: string | null
   end: string | null
@@ -39,7 +49,7 @@ interface Row {
 
 interface DragState {
   key: string
-  kind: 'task' | 'phase'
+  kind: 'task' | 'phase' | 'subtask'
   id: string
   type: 'start' | 'end' | 'move'
   startX: number
@@ -62,6 +72,9 @@ interface Props {
   deadline?: string | null
   doneIds?: Set<string>
   onOpenTask?: (taskId: string) => void
+  // Subtasks, drawn under their task (collapsible); dragging them needs onSubtaskUpdate
+  subtasks?: GanttSubtask[]
+  onSubtaskUpdate?: (subtaskId: string, patch: DatePatch) => void
   // The client portal is in English; everything else in Ukrainian
   lang?: 'uk' | 'en'
 }
@@ -96,7 +109,8 @@ function parseDate(s: string | null | undefined): Date | null {
 const PRIORITY_COLOR: Record<string, string> = { low: '#9CA3AF', medium: '#F59E0B', high: '#EF4444' }
 
 export default function GanttView({
-  tasks, onUpdate, readOnly = false, phases, onPhaseUpdate, projectStart, deadline, doneIds, onOpenTask, lang = 'uk',
+  tasks, onUpdate, readOnly = false, phases, onPhaseUpdate, projectStart, deadline, doneIds, onOpenTask,
+  subtasks, onSubtaskUpdate, lang = 'uk',
 }: Props) {
   const tx = TEXT[lang]
   const today = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d }, [])
@@ -104,16 +118,30 @@ export default function GanttView({
   const [zoom, setZoom] = useState<'day' | 'week'>('day')
   const dayWidth = zoom === 'day' ? 36 : 13
 
+  // Tasks whose subtasks are folded away
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const subsByTask = useMemo(() => {
+    const m = new Map<string, GanttSubtask[]>()
+    for (const st of subtasks ?? []) m.set(st.task_id, [...(m.get(st.task_id) ?? []), st])
+    return m
+  }, [subtasks])
+
   const baseRows = useMemo<Row[]>(() => [
     ...(phases ?? []).map(p => ({
       key: `p:${p.id}`, kind: 'phase' as const, id: p.id, title: p.title,
       start: p.start_date, end: p.end_date, priority: null, done: p.done,
     })),
-    ...tasks.map(t => ({
-      key: `t:${t.id}`, kind: 'task' as const, id: t.id, title: t.title,
-      start: t.start_date, end: t.due_date, priority: t.priority, done: doneIds?.has(t.id) ?? false,
-    })),
-  ], [tasks, phases, doneIds])
+    ...tasks.flatMap(t => [
+      {
+        key: `t:${t.id}`, kind: 'task' as const, id: t.id, title: t.title,
+        start: t.start_date, end: t.due_date, priority: t.priority, done: doneIds?.has(t.id) ?? false,
+      },
+      ...(collapsed.has(t.id) ? [] : (subsByTask.get(t.id) ?? []).map(st => ({
+        key: `s:${st.id}`, kind: 'subtask' as const, id: st.id, parentId: t.id, title: st.title,
+        start: st.start_date, end: st.due_date, priority: null, done: st.done,
+      }))),
+    ]),
+  ], [tasks, phases, doneIds, subsByTask, collapsed])
 
   const [rows, setRows] = useState<Row[]>(baseRows)
   useEffect(() => { setRows(baseRows) }, [baseRows])
@@ -141,12 +169,12 @@ export default function GanttView({
 
   const dragRef = useRef<DragState | null>(null)
   const dayWidthRef = useRef(dayWidth)
-  const handlersRef = useRef({ onUpdate, onPhaseUpdate })
+  const handlersRef = useRef({ onUpdate, onPhaseUpdate, onSubtaskUpdate })
   useEffect(() => { dayWidthRef.current = dayWidth }, [dayWidth])
-  useEffect(() => { handlersRef.current = { onUpdate, onPhaseUpdate } }, [onUpdate, onPhaseUpdate])
+  useEffect(() => { handlersRef.current = { onUpdate, onPhaseUpdate, onSubtaskUpdate } }, [onUpdate, onPhaseUpdate, onSubtaskUpdate])
 
   function handleMouseDown(e: React.MouseEvent, row: Row, type: DragState['type'], effStart: string, effEnd: string, forceBoth: boolean) {
-    if (readOnly || (row.kind === 'phase' && !onPhaseUpdate)) return
+    if (!canDrag(row)) return
     e.preventDefault()
     e.stopPropagation()
     dragRef.current = {
@@ -187,11 +215,13 @@ export default function GanttView({
       const startChanged = drag.forceBoth || drag.currentStart !== drag.origStart
       const endChanged = drag.forceBoth || drag.currentEnd !== drag.origEnd
       if (!startChanged && !endChanged) return
-      if (drag.kind === 'task') {
-        handlersRef.current.onUpdate(drag.id, {
+      if (drag.kind === 'task' || drag.kind === 'subtask') {
+        const patch = {
           ...(startChanged ? { start_date: drag.currentStart } : {}),
           ...(endChanged ? { due_date: drag.currentEnd } : {}),
-        })
+        }
+        if (drag.kind === 'task') handlersRef.current.onUpdate(drag.id, patch)
+        else handlersRef.current.onSubtaskUpdate?.(drag.id, patch)
       } else {
         handlersRef.current.onPhaseUpdate?.(drag.id, {
           ...(startChanged ? { start_date: drag.currentStart } : {}),
@@ -219,7 +249,14 @@ export default function GanttView({
   const totalWidth = totalDays * dayWidth
   const startOffset = offsetOf(projectStart)
   const deadlineOffset = offsetOf(deadline)
-  const canDrag = (r: Row) => !readOnly && (r.kind === 'task' || !!onPhaseUpdate)
+  const canDrag = (r: Row) => !readOnly && (
+    r.kind === 'task' || (r.kind === 'phase' && !!onPhaseUpdate) || (r.kind === 'subtask' && !!onSubtaskUpdate)
+  )
+  const toggle = (taskId: string) => setCollapsed(prev => {
+    const n = new Set(prev)
+    if (n.has(taskId)) n.delete(taskId); else n.add(taskId)
+    return n
+  })
 
   return (
     <div className="flex flex-col h-full select-none">
@@ -313,23 +350,37 @@ export default function GanttView({
               const width = Math.max(dayWidth, (offsetOf(effEnd) ?? 0) - left + dayWidth)
               const overdue = !row.done && !!row.end && row.end.slice(0, 10) < todayStr
               const isPhase = row.kind === 'phase'
-              const color = row.done ? 'bg-green-500' : overdue ? 'bg-red-500' : isPhase ? 'bg-violet-500' : 'bg-teal-500'
+              const isSub = row.kind === 'subtask'
+              const color = row.done ? 'bg-green-500' : overdue ? 'bg-red-500' : isPhase ? 'bg-violet-500' : isSub ? 'bg-gray-500' : 'bg-teal-500'
               const draggable = canDrag(row)
+              const subCount = row.kind === 'task' ? (subsByTask.get(row.id)?.length ?? 0) : 0
+              const openTarget = isSub ? row.parentId : row.id
 
               return (
-                <div key={row.key} className={`flex border-b border-gray-50 ${isPhase ? 'bg-violet-50/40' : ''}`} style={{ height: ROW_HEIGHT }}>
+                <div key={row.key} className={`flex border-b border-gray-50 ${isPhase ? 'bg-violet-50/40' : ''}`} style={{ height: isSub ? ROW_HEIGHT - 8 : ROW_HEIGHT }}>
                   <div
-                    onClick={() => { if (!isPhase) onOpenTask?.(row.id) }}
-                    className={`sticky left-0 z-20 border-r border-gray-100 flex items-center gap-2 px-4 flex-shrink-0 ${isPhase ? 'bg-violet-50' : 'bg-white'} ${!isPhase && onOpenTask ? 'cursor-pointer hover:bg-gray-50' : ''}`}
+                    onClick={() => { if (!isPhase && openTarget) onOpenTask?.(openTarget) }}
+                    className={`sticky left-0 z-20 border-r border-gray-100 flex items-center gap-2 pr-4 flex-shrink-0 ${isSub ? 'pl-9' : 'pl-4'} ${isPhase ? 'bg-violet-50' : 'bg-white'} ${!isPhase && onOpenTask ? 'cursor-pointer hover:bg-gray-50' : ''}`}
                     style={{ width: SIDEBAR_WIDTH }}
                     title={row.title}
                   >
                     {isPhase
                       ? <span className="w-2 h-2 rotate-45 bg-violet-500 flex-shrink-0" />
-                      : <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: PRIORITY_COLOR[row.priority ?? 'medium'] ?? '#9CA3AF' }} />}
-                    <span className={`text-xs truncate ${isPhase ? 'font-semibold text-gray-900' : row.done ? 'text-gray-400 line-through' : 'text-gray-700'}`}>
+                      : isSub
+                        ? <span className={`w-2.5 h-2.5 rounded-[3px] border flex-shrink-0 ${row.done ? 'bg-green-500 border-green-500' : 'border-gray-300'}`} />
+                        : <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: PRIORITY_COLOR[row.priority ?? 'medium'] ?? '#9CA3AF' }} />}
+                    <span className={`truncate ${isSub ? 'text-[11px]' : 'text-xs'} ${isPhase ? 'font-semibold text-gray-900' : row.done ? 'text-gray-400 line-through' : isSub ? 'text-gray-500' : 'text-gray-700'}`}>
                       {row.title}
                     </span>
+                    {subCount > 0 && (
+                      <button
+                        onClick={e => { e.stopPropagation(); toggle(row.id) }}
+                        className="ml-auto flex-shrink-0 text-[10px] text-gray-400 hover:text-gray-700 px-1 rounded"
+                        title={collapsed.has(row.id) ? 'Показати сабтаски' : 'Сховати сабтаски'}
+                      >
+                        {collapsed.has(row.id) ? '▸' : '▾'} {subCount}
+                      </button>
+                    )}
                   </div>
 
                   <div className="relative flex-shrink-0" style={{ width: totalWidth }}>
@@ -337,7 +388,7 @@ export default function GanttView({
                       className={`absolute top-1/2 -translate-y-1/2 rounded-md flex items-center overflow-hidden z-10 ${color} ${
                         isPlaceholder ? 'opacity-50 border-2 border-dashed border-white/70' : ''
                       }`}
-                      style={{ left, width, height: isPhase ? 22 : 26 }}
+                      style={{ left, width, height: isPhase ? 22 : isSub ? 18 : 26 }}
                       title={`${row.title}${row.start ? ` · ${row.start.slice(0, 10)}` : ''}${row.end ? ` → ${row.end.slice(0, 10)}` : ''}`}
                     >
                       {draggable && (
@@ -350,7 +401,7 @@ export default function GanttView({
                         className={`flex-1 px-1 overflow-hidden ${draggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
                         onMouseDown={e => handleMouseDown(e, row, 'move', effStart, effEnd, isPlaceholder)}
                       >
-                        <span className="text-[11px] text-white font-medium whitespace-nowrap">{row.title}</span>
+                        <span className={`${isSub ? 'text-[10px]' : 'text-[11px]'} text-white font-medium whitespace-nowrap`}>{row.title}</span>
                       </div>
                       {draggable && (
                         <div

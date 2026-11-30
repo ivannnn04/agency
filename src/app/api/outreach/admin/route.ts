@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import supabaseAdmin from '@/lib/supabaseAdmin'
 import { requireAdmin } from '@/lib/adminAuth'
 import { getSettings, setSetting, DEFAULTS } from '@/lib/outreach/settings'
-import { approveJob, skipJob, rewriteJob, setManualBid, tick, decideFollowup } from '@/lib/outreach/engine'
+import { approveJob, skipJob, rewriteJob, setManualBid, tick, decideFollowup, reconsiderRejected } from '@/lib/outreach/engine'
+import { SERVICES } from '@/lib/outreach/filter'
 import { tgApi, notify } from '@/lib/outreach/telegram'
 
 // The CRM side of the outreach autopilot (admin only). The autopilot tables
@@ -44,6 +45,7 @@ export async function GET(req: NextRequest) {
       }),
       settings,
       defaults: DEFAULTS,
+      services: SERVICES.map(x => ({ key: x.key, label: x.label })),
       cases: cases.data ?? [],
       usage: usage ?? [],
       telegram: {
@@ -151,6 +153,11 @@ export async function POST(req: NextRequest) {
     }
     case 'followup_decide': return NextResponse.json({ ok: true, message: await decideFollowup(id, !!body.send) })
     case 'tick': return NextResponse.json({ ok: true, result: await tick(200_000) })
+    case 'reconsider_rejected': {
+      const n = await reconsiderRejected()
+      const result = await tick(200_000)
+      return NextResponse.json({ ok: true, message: `Переглядаю ${n} відсіяних джоб заново`, result })
+    }
 
     case 'telegram_webhook': {
       const secret = process.env.TELEGRAM_WEBHOOK_SECRET

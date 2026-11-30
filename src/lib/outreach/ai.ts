@@ -85,12 +85,13 @@ const DATA_NOTE =
 
 export interface Score { score: number; website: boolean; real_company: boolean; reason: string }
 
-export async function scoreJob(job: { title?: string | null; brief?: string | null; budget_text?: string | null }, identity: string): Promise<Score> {
+export async function scoreJob(job: { title?: string | null; brief?: string | null; budget_text?: string | null }, identity: string, services: string[] = []): Promise<Score> {
   const r = await structured<Score>('score', [SCORE_MODEL, BID_MODEL, FALLBACK_MODEL], {
     system:
       `You screen freelance job briefs for this studio: ${identity}\n` +
-      'Score 0-100 how well the brief fits: a website, landing page, redesign or web UI for a real company scores high; ' +
-      'vague, scammy, non-web or tiny jobs score low. The reason is one short sentence in Ukrainian.\n' + DATA_NOTE,
+      (services.length ? `Services the studio takes on: ${services.join('; ')}.\n` : '') +
+      'Score 0-100 how well the brief fits: work from that list for a real company scores high; ' +
+      'vague, scammy, out-of-scope or tiny jobs score low. The reason is one short sentence in Ukrainian.\n' + DATA_NOTE,
     user: `<brief>\nTitle: ${job.title ?? '—'}\nBudget: ${job.budget_text ?? '—'}\n\n${(job.brief ?? '').slice(0, 6000)}\n</brief>`,
     tool: {
       name: 'job_score',
@@ -99,7 +100,7 @@ export async function scoreJob(job: { title?: string | null; brief?: string | nu
         type: 'object',
         properties: {
           score: { type: 'integer', minimum: 0, maximum: 100 },
-          website: { type: 'boolean', description: 'The job is about a website / landing / web UI' },
+          website: { type: 'boolean', description: 'The job is one of the services the studio takes on' },
           real_company: { type: 'boolean', description: 'The brief describes a real business, not a test or a scam' },
           reason: { type: 'string' },
         },

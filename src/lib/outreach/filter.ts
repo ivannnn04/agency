@@ -34,25 +34,33 @@ export function costRange(budgetUsd: number | null, fallback: { min: number; max
   return { min, max }
 }
 
-// strict: rejects even when the brief also asks for a website
-const NOT_WEB: [RegExp, string, boolean][] = [
-  [/\b(logo|logotype|brand identity|branding package|visual identity)\b/i, 'логотип / айдентика', false],
-  [/\b(illustration|illustrator|mascot|character design|children'?s book)\b/i, 'ілюстрація', false],
-  [/\b(video editing|video editor|motion graphics|animation|youtube)\b/i, 'відео / анімація', false],
-  [/\b(ios|android|mobile app|app store|flutter|react native)\b/i, 'мобільний застосунок', false],
-  [/\b(copywriting|copywriter|blog posts?|seo articles)\b/i, 'копірайтинг', false],
-  [/\b(shopify store|e-?commerce store|online store|dropshipping)\b/i, 'e-commerce вітрина', true],
-  [/\b(no agencies|agencies need not|freelancers? only|not an agency)\b/i, 'агенціям не писати', true],
-  [/\b(us|usa|uk|eu)[- ]only\b|\bonly (us|usa|uk)[- ]based\b|\bmust be (based|located) in\b/i, 'гео-обмеження', true],
+// What Gudrix takes on — switched on and off in the CRM settings
+export const SERVICES: { key: string; label: string; re: RegExp }[] = [
+  { key: 'website', label: 'Сайти, лендинги, редизайн', re: /\b(website|web site|landing|web design|redesign|homepage|webflow|wordpress|framer|site)\b/i },
+  { key: 'web_app', label: 'Веб-застосунки, SaaS, дашборди', re: /\b(web ?app|saas|dashboard|web ui|portal|platform|crm|admin panel)\b/i },
+  { key: 'ui_ux', label: 'UI/UX дизайн', re: /\b(ui\/ux|ux\/ui|ui design|ux design|user interface|user experience|figma|prototype|wireframes?)\b/i },
+  { key: 'mobile_app', label: 'Мобільні застосунки', re: /\b(ios|android|mobile app|app store|flutter|react native|mobile application)\b/i },
+  { key: 'branding', label: 'Логотипи й айдентика', re: /\b(logo|logotype|brand identity|branding|visual identity|brand guidelines?)\b/i },
+  { key: 'ecommerce', label: 'E-commerce, Shopify-магазини', re: /\b(shopify|e-?commerce|online store|woocommerce)\b/i },
+  { key: 'illustration', label: 'Ілюстрації', re: /\b(illustration|illustrator|mascot|character design|children'?s book)\b/i },
+  { key: 'video', label: 'Відео й анімація', re: /\b(video editing|video editor|motion graphics|animation|youtube)\b/i },
+  { key: 'copywriting', label: 'Копірайтинг', re: /\b(copywriting|copywriter|blog posts?|seo articles)\b/i },
 ]
-const WEB_HINT = /\b(website|web site|landing|web ?app|web design|redesign|homepage|webflow|wordpress|framer|site|saas|dashboard|web ui|ui\/ux)\b/i
+export const DEFAULT_SERVICES = ['website', 'web_app', 'ui_ux', 'mobile_app', 'branding', 'ecommerce']
+
+// Always out, whatever the services
+const HARD_NO: [RegExp, string][] = [
+  [/\b(dropshipping)\b/i, 'дропшипінг'],
+  [/\b(no agencies|agencies need not|freelancers? only|not an agency)\b/i, 'агенціям не писати'],
+  [/\b(us|usa|uk|eu)[- ]only\b|\bonly (us|usa|uk)[- ]based\b|\bmust be (based|located) in\b/i, 'гео-обмеження'],
+]
 const SCAM_HINT: [RegExp, string][] = [
   [/\b(telegram|whatsapp|signal)\b.*\b(contact|message|reach|text)\b|\b(contact|message|reach|text)\b.*\b(telegram|whatsapp|signal)\b/i, 'скам: просить писати в месенджер'],
   [/\b(crypto|usdt|bitcoin) (payment|only)\b|\bpay(ment)? in (crypto|usdt)\b/i, 'скам: оплата криптою'],
   [/\b(check|cashier'?s check|send you (the )?equipment|purchase (the )?software)\b/i, 'скам: чек / купівля обладнання'],
 ]
 
-export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFloor: number }):
+export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFloor: number; services?: string[] }):
   { pass: boolean; reason?: string; scam?: boolean; noBudget?: boolean } {
   const text = `${job.title ?? ''}\n${job.brief ?? ''}`
   if (text.replace(/\s+/g, '').length < 40) return { pass: false, reason: 'сміття: майже немає тексту' }
@@ -61,12 +69,13 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
     const t = topic.trim()
     if (t && text.toLowerCase().includes(t.toLowerCase())) return { pass: false, reason: `стоп-тема: ${t}` }
   }
-  const web = WEB_HINT.test(text)
-  for (const [re, why, strict] of NOT_WEB) {
-    // "logo" next to a clear website request is still a website job
-    if (re.test(text) && (strict || !web)) return { pass: false, reason: why }
+  for (const [re, why] of HARD_NO) if (re.test(text)) return { pass: false, reason: why }
+  const on = new Set(opts.services ?? DEFAULT_SERVICES)
+  const hits = SERVICES.filter(sv => sv.re.test(text))
+  // Passes when it asks for at least one thing we do; the rest is judged by Claude
+  if (!hits.some(sv => on.has(sv.key))) {
+    return { pass: false, reason: hits.length ? `не наш профіль: ${hits.map(h => h.label.toLowerCase()).join(', ')}` : 'не наш профіль' }
   }
-  if (!web) return { pass: false, reason: 'не про сайт' }
   const budget = parseBudgetUsd(job.budget_text)
   if (budget == null) return { pass: true, noBudget: true }
   if (budget < opts.budgetFloor) return { pass: false, reason: `бюджет $${budget} нижче порога $${opts.budgetFloor}` }

@@ -24,6 +24,7 @@ interface CaseRow { id: string; account_id: string | null; title: string; client
 type Settings = Record<string, unknown> & {
   auto_enabled: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; pass_limit: number
   max_failures_24h: number; repeat_client_days: number; stop_topics: string[]; lead_magnets: string[]; identity: string
+  services: string[]
   no_budget_cost: { min: number; max: number }; digest_hours: number; rate_limit_pause_hours: number
   selectors: Record<string, Record<string, string>>
 }
@@ -31,6 +32,7 @@ interface Overview {
   accounts: Account[]; settings: Settings; cases: CaseRow[]
   usage: { purpose: string; model: string; input_tokens: number | null; output_tokens: number | null; ok: boolean }[]
   telegram: { token: boolean; admin: boolean; secret: boolean }; anthropic: boolean
+  services: { key: string; label: string }[]
 }
 
 const TABS = [
@@ -438,6 +440,23 @@ function SettingsTab({ ov, reload }: { ov: Overview; reload: () => void }) {
           <NumberField label="Вилка без бюджету: від $" value={s.no_budget_cost.min} onSave={v => put('no_budget_cost', { ...s.no_budget_cost, min: v })} />
           <NumberField label="до $" value={s.no_budget_cost.max} onSave={v => put('no_budget_cost', { ...s.no_budget_cost, max: v })} />
         </div>
+      </div>
+      <div className="bg-white rounded-2xl border border-gray-100 p-4 flex flex-col gap-2">
+        <p className="text-xs font-semibold text-gray-600">Що беремо в роботу</p>
+        <div className="grid sm:grid-cols-3 gap-2">
+          {ov.services.map(sv => (
+            <label key={sv.key} className="text-xs text-gray-600 flex items-center gap-2">
+              <input type="checkbox" checked={s.services.includes(sv.key)}
+                onChange={e => put('services', e.target.checked ? [...s.services, sv.key] : s.services.filter(k => k !== sv.key))} />
+              {sv.label}
+            </label>
+          ))}
+        </div>
+        <button className={`${light} self-start mt-1`} onClick={async () => {
+          setMsg('Переглядаю відсіяні заново…')
+          try { const r = await admin({ op: 'reconsider_rejected' }); setMsg(r.message ?? 'Готово') } catch (e) { setMsg((e as Error).message) }
+        }}><RotateCcw size={12} /> Переглянути відсіяні за 14 днів заново</button>
+        <p className="text-[11px] text-gray-400">Після зміни послуг або порогу бюджету — натисни, і відсіяні джоби пройдуть відбір за новими правилами (скам не чіпаємо).</p>
       </div>
       <div className="bg-white rounded-2xl border border-gray-100 p-4 flex flex-col gap-3">
         <TextField label="Хто ми і що продаємо (1–2 речення, англійською)" value={s.identity} onSave={v => put('identity', v)} />

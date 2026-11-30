@@ -2,7 +2,7 @@ import crypto from 'crypto'
 import supabaseAdmin from '@/lib/supabaseAdmin'
 import { sendPushTo } from '@/lib/pushServer'
 import { getSettings, getMarker, setMarker, type OutreachSettings } from './settings'
-import { ruleFilter, scamMatch, parseBudgetUsd, costRange } from './filter'
+import { ruleFilter, scamMatch, parseBudgetUsd, costRange, SERVICES } from './filter'
 import { scoreJob, writeBid, writeFollowup, AiError, type CaseRow } from './ai'
 import { validateMessage, firstNameOf } from './validate'
 import { notify, esc, type Buttons } from './telegram'
@@ -283,7 +283,7 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
 
   if (!opts.rewrite) {
     // 1. rules
-    const rule = ruleFilter(job, { stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd })
+    const rule = ruleFilter(job, { stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd, services: s.services })
     if (!rule.pass) {
       await setJob(job.id, { status: rule.scam ? 'scam' : 'rejected', reject_reason: rule.reason ?? null })
       return
@@ -300,12 +300,12 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
     }
     // 3. score (cheap model) — only sorts and catches non-web jobs
     if (job.score == null) {
-      const sc = await scoreJob(job, s.identity)
+      const sc = await scoreJob(job, s.identity, SERVICES.filter(x => s.services.includes(x.key)).map(x => x.label))
       job.score = sc.score
       job.score_reason = sc.reason
       await setJob(job.id, { score: sc.score, score_reason: sc.reason })
       if (!sc.website) {
-        await setJob(job.id, { status: 'rejected', reject_reason: `Claude: не про сайт — ${sc.reason}`.slice(0, 300) })
+        await setJob(job.id, { status: 'rejected', reject_reason: `Claude: не наш профіль — ${sc.reason}`.slice(0, 300) })
         return
       }
       if (rule.noBudget && !sc.real_company) {
@@ -459,6 +459,17 @@ export async function approveJob(id: string, via: 'telegram' | 'crm'): Promise<s
   return acc.status === 'paused'
     ? 'У черзі, але акаунт на паузі — піде після /resume'
     : `У черзі — розширення надішле протягом кількох хвилин${acc.test_passed ? '' : ' (це тестова відправка акаунта)'}`
+}
+
+// After the services or the budget floor change: look at what was rejected again
+export async function reconsiderRejected(days = 14) {
+  const since = new Date(Date.now() - days * 86400_000).toISOString()
+  const { data } = await supabaseAdmin.from('outreach_jobs')
+    .update({ status: 'new', reject_reason: null, score: null, score_reason: null, bid_attempts: 0, updated_at: now() })
+    .eq('status', 'rejected').gte('created_at', since)
+    .not('reject_reason', 'ilike', 'скам%')
+    .select('id')
+  return data?.length ?? 0
 }
 
 export async function skipJob(id: string, scam = false) {

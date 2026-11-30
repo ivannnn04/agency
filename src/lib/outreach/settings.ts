@@ -1,4 +1,5 @@
 import supabaseAdmin from '@/lib/supabaseAdmin'
+import { DEFAULT_SERVICES } from './filter'
 
 // Every threshold and switch of the outreach autopilot. Stored as rows in
 // outreach_settings (key → jsonb) so they change from the CRM or Telegram
@@ -8,6 +9,7 @@ export interface OutreachSettings {
   auto_enabled: boolean            // global switch (/auto on|off)
   followups_auto: boolean          // follow-ups go out by themselves
   budget_floor_usd: number
+  services: string[]               // what we take on (filter.ts SERVICES keys)
   min_score_auto: number           // score only sorts; below this a bid is a card
   pass_limit: number               // automatic bids per one board pass, per account
   max_failures_24h: number
@@ -67,7 +69,8 @@ export const DEFAULT_SELECTORS: OutreachSettings['selectors'] = {
 export const DEFAULTS: OutreachSettings = {
   auto_enabled: false,
   followups_auto: true,
-  budget_floor_usd: 700,
+  budget_floor_usd: 300,
+  services: DEFAULT_SERVICES,
   min_score_auto: 60,
   pass_limit: 2,
   max_failures_24h: 3,
@@ -80,7 +83,7 @@ export const DEFAULTS: OutreachSettings = {
     'a short page plan in plain text',
     'a one-page plan with dates',
   ],
-  identity: 'Gudrix — a design studio. We design and build websites and web apps for real companies.',
+  identity: 'Gudrix — a design and development studio. We design and build websites, web and mobile apps, and brand identities (logos) for real companies.',
   no_budget_cost: { min: 1000, max: 2500 },
   digest_hours: 6,
   rate_limit_pause_hours: 3,

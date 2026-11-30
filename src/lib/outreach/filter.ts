@@ -50,6 +50,19 @@ export const SERVICES: { key: string; label: string; re: RegExp }[] = [
 ]
 export const DEFAULT_SERVICES = ['website', 'web_app', 'ui_ux', 'mobile_app', 'branding', 'ecommerce']
 
+// Work we never take, even when the brief also says "website" somewhere.
+// Checked on the title: that is what the client actually asks for.
+const OFF_PROFILE: [RegExp, string][] = [
+  [/\b3d\b|\b3-d\b|render(ing|s)?\b|blender|cinema ?4d|\bcgi\b|modell?ing/i, '3D'],
+  [/\bvideo\b|video ?edit|\bmotion\b|animat(ion|or|ed)|\breels?\b|tiktok|youtube|\bugc\b|explainer/i, 'відео / анімація'],
+  [/illustrat|character design|mascot|children'?s book|comic|game art|game design|\bnft\b|pixel art|concept art/i, 'ілюстрація / гейм-арт'],
+  [/copywrit|\bblog\b|articles?\b|ghostwrit|translation|voice ?over|transcri/i, 'тексти'],
+  [/social media (post|content|design|manager)|instagram (post|content)|carousel|\bads?\b creative|banner ads?|thumbnail/i, 'соцмережі / банери'],
+  [/packaging|label design|\bprint\b|flyer|brochure|poster|business cards?|t-?shirt|merch|book cover|menu design/i, 'поліграфія / упаковка'],
+  [/pitch deck|presentation|powerpoint|keynote|slides?\b/i, 'презентації'],
+  [/photo ?(edit|retouch)|retouch|data entry|virtual assistant|\bseo\b(?! ?friendly)|ads manag|media buy|lead gen/i, 'не дизайн / не розробка'],
+]
+
 // Always out, whatever the services
 const HARD_NO: [RegExp, string][] = [
   [/\b(dropshipping)\b/i, 'дропшипінг'],
@@ -75,6 +88,12 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
   if (opts.bidAll) return { pass: true, noBudget: parseBudgetUsd(job.budget_text) == null }
   for (const [re, why] of HARD_NO) if (re.test(text)) return { pass: false, reason: why }
   const on = new Set(opts.services ?? DEFAULT_SERVICES)
+  // The title asks for something we don't do and names none of our services
+  const title = job.title ?? ''
+  // "3D renders for our website": what follows "for" is where it goes, not what is ordered
+  const ordered = title.replace(/\s(for|to|on)\s(our|my|the|a|an|their|your)?\b.*$/i, '')
+  const titleOurs = SERVICES.some(sv => on.has(sv.key) && sv.re.test(ordered))
+  if (!titleOurs) for (const [re, why] of OFF_PROFILE) if (re.test(title)) return { pass: false, reason: `не наш профіль: ${why}` }
   const hits = SERVICES.filter(sv => sv.re.test(text))
   // Passes when it asks for at least one thing we do; the rest is judged by Claude
   if (!hits.some(sv => on.has(sv.key))) {

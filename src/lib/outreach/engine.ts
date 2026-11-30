@@ -313,6 +313,11 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
         await setJob(job.id, { status: 'rejected', reject_reason: `Claude: не наш профіль — ${sc.reason}`.slice(0, 300) })
         return
       }
+      // Weak matches never reach Telegram: only relevant briefs become cards
+      if (!s.bid_all && sc.score < s.min_score_card) {
+        await setJob(job.id, { status: 'rejected', reject_reason: `Claude: слабкий збіг (${sc.score}) — ${sc.reason}`.slice(0, 300) })
+        return
+      }
       if (rule.noBudget && !sc.real_company && !s.bid_all) {
         await setJob(job.id, { status: 'rejected', reject_reason: 'без бюджету і не схоже на реальну компанію' })
         return
@@ -538,8 +543,13 @@ export async function takeAction(acc: Account) {
   acc = await resumeIfDue(acc)
   if (acc.status !== 'active') return null
   await sweepStale()
-  const { data: rows } = await supabaseAdmin.from('outreach_actions')
-    .select('*').eq('account_id', acc.id).eq('status', 'pending').order('created_at', { ascending: true }).limit(1)
+  // Approved sends always go first; reading brief pages ("detail") waits —
+  // otherwise a big scan puts dozens of page reads ahead of the admin's bids
+  const pending = (kinds: string[]) => supabaseAdmin.from('outreach_actions')
+    .select('*').eq('account_id', acc.id).eq('status', 'pending').in('kind', kinds)
+    .order('created_at', { ascending: true }).limit(1)
+  let { data: rows } = await pending(['bid', 'followup'])
+  if (!rows?.length) ({ data: rows } = await pending(['detail']))
   const a = rows?.[0]
   if (!a) return null
   const { data: took } = await supabaseAdmin.from('outreach_actions')

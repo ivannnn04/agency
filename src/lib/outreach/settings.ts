@@ -12,6 +12,7 @@ export interface OutreachSettings {
   budget_floor_usd: number
   services: string[]               // what we take on (filter.ts SERVICES keys)
   min_score_auto: number           // score only sorts; below this a bid is a card
+  min_score_card: number           // below this the brief is dropped quietly (no Telegram card)
   pass_limit: number               // automatic bids per one board pass, per account
   max_failures_24h: number
   repeat_client_days: number
@@ -71,9 +72,10 @@ export const DEFAULTS: OutreachSettings = {
   auto_enabled: false,
   bid_all: false,
   followups_auto: true,
-  budget_floor_usd: 1000,
+  budget_floor_usd: 500,
   services: DEFAULT_SERVICES,
   min_score_auto: 60,
+  min_score_card: 40,
   pass_limit: 2,
   max_failures_24h: 3,
   repeat_client_days: 3650,   // the playbook: never write to the same client twice

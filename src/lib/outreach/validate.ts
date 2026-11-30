@@ -11,6 +11,8 @@ const EMOJI_RE = /\p{Extended_Pictographic}/gu
 const BANNED = [
   'concept', 'one quick question', 'one more example', 'did you see my message', 'i hope you are well',
   'my name is', 'i know how to', "i've built this before", 'free to start', 'no commitment',
+  'i came across your', "i'd love to help", 'i would love to help', 'look no further', 'cutting-edge', 'cutting edge',
+  'tailored solution', 'team of passionate', 'i am confident that',
 ]
 
 export const words = (text: string) =>
@@ -56,13 +58,13 @@ export function validateMessage(text: string, opts: {
   const body = nonEmpty.slice(0, -2).join('\n')
 
   const n = words(body)
-  const [min, max] = opts.kind === 'bid' ? [45, 140] : [25, 95]
+  const [min, max] = opts.kind === 'bid' ? [45, 150] : [25, 95]
   if (n > max) problems.push(`${n} слів, максимум ${max - 10}`)
-  if (n < min && opts.kind === 'bid') problems.push(`${n} слів — закоротко, треба 70–130`)
+  if (n < min && opts.kind === 'bid') problems.push(`${n} слів — закоротко, треба 80–140`)
 
   // Opening: the hook, never a greeting card or an introduction
   const first = (nonEmpty[0] ?? '').toLowerCase()
-  if (/^(hi|hey|dear|greetings|good (morning|afternoon|evening))\b/.test(first)) problems.push('не починати з привітання — першим іде хук')
+  if (/^(hi|hey|hello|dear|greetings|good (morning|afternoon|evening))\b/.test(first)) problems.push('не починати з привітання — першим іде хук')
   if (/^(i'?m ivan|i am ivan|my name)/.test(first)) problems.push('представлення не може бути першим реченням')
   if (/^you want\b/.test(first)) problems.push('не починати з «You want…»')
 

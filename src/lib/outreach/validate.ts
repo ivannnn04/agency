@@ -58,9 +58,9 @@ export function validateMessage(text: string, opts: {
   const body = nonEmpty.slice(0, -2).join('\n')
 
   const n = words(body)
-  const [min, max] = opts.kind === 'bid' ? [45, 150] : [25, 95]
+  const [min, max] = opts.kind === 'bid' ? [45, 160] : [25, 95]
   if (n > max) problems.push(`${n} слів, максимум ${max - 10}`)
-  if (n < min && opts.kind === 'bid') problems.push(`${n} слів — закоротко, треба 80–140`)
+  if (n < min && opts.kind === 'bid') problems.push(`${n} слів — закоротко, треба 80–150`)
 
   // Opening: the hook, never a greeting card or an introduction
   const first = (nonEmpty[0] ?? '').toLowerCase()
@@ -72,7 +72,8 @@ export function validateMessage(text: string, opts: {
   if ((t.match(EMOJI_RE) ?? []).length > 0) problems.push('емодзі заборонено')
   if (/^\s*([-•*]|\d+\.)\s/m.test(body)) problems.push('списки заборонено')
   if (t.includes('**')) problems.push('жирний шрифт заборонено')
-  const lower = t.toLowerCase()
+  // links are not prose: a case URL may contain "concepts"
+  const lower = t.replace(URL_RE, ' ').toLowerCase()
   for (const b of BANNED) if (lower.includes(b)) problems.push(`заборонено: «${b}»`)
 
   // Links: only cases from the library on the allowed platform, plus the profile
@@ -86,8 +87,16 @@ export function validateMessage(text: string, opts: {
     if (!allowed.has(k)) problems.push(`посилання не з бібліотеки кейсів цієї платформи: ${l}`)
     else caseLinks.push(k)
   }
+  // Before each case link: why it matters to this client, not the case name
+  for (const line of lines) {
+    const m = URL_RE.exec(line); URL_RE.lastIndex = 0
+    if (!m || norm(m[0]) === profile || !allowed.has(linkKey(m[0]))) continue
+    const lead = line.slice(0, m.index).replace(/[:\-–—\s]+$/, '')
+    if (words(lead) < 5) problems.push(`перед посиланням «${lead || '—'}» — напиши коротко, що в цьому кейсі саме для клієнта, а не назву кейсу`)
+  }
   const codes = [...new Set(caseLinks.map(k => allowed.get(k) ?? '').filter(Boolean))]
-  if (opts.kind === 'bid' && caseLinks.length > 2) problems.push('більше двох кейсів')
+  if (opts.kind === 'bid' && caseLinks.length > 3) problems.push('більше трьох кейсів')
+  if (opts.kind === 'bid' && caseLinks.length > 0 && caseLinks.length < 3) problems.push(`кейсів ${caseLinks.length}, треба три`)
   if (opts.kind === 'bid' && codes.length < caseLinks.length) problems.push('два шоти одного кейсу')
   if (opts.kind === 'fu' && caseLinks.length > 1) problems.push('у фоллоуапі максимум один кейс')
   const used = new Set((opts.usedUrls ?? []).map(linkKey))

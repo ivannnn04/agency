@@ -34,10 +34,14 @@
   const re = s => new RegExp(`^\\s*(${s})\\s*$`, 'i')
 
   function clickable(root, textRegex) {
+    if (!textRegex) return null
     const rx = re(textRegex)
-    return deepAll('button, [role="button"], [role="menuitem"], a[href="#"], li', root)
-      .filter(visible)
-      .find(el => rx.test((el.innerText || el.getAttribute('aria-label') || '').trim()))
+    const label = el => (el.innerText || el.getAttribute('aria-label') || '').trim()
+    // real controls first; then any element whose own text is exactly the
+    // label (dropdown items are sometimes plain divs) — the deepest one wins
+    return deepAll('button, [role="button"], [role="menuitem"], [role="option"], a, li', root)
+      .filter(visible).find(el => rx.test(label(el))) ||
+      deepAll('div, span, p', root).filter(visible).filter(el => rx.test(label(el))).pop() || null
   }
 
   // Sets a value so React / web components notice it
@@ -163,18 +167,19 @@
     if (!card) return { ok: false, error: 'картку джоби не знайдено на дошці (можливо, вже закрита)' }
     card.scrollIntoView({ block: 'center' })
     card.setAttribute('data-gx-target', '1')
-    // either a direct button on the card, or the actions menu first
+    // Dribbble: "Respond to Brief" on the card opens a menu → "Send a message".
+    // A direct item on the card is taken if the menu is already open.
     const direct = clickable(card, sel.form_open_text)
     if (direct) { direct.click(); return { ok: true, step: 'direct' } }
-    const menu = sel.card_menu ? card.querySelector(sel.card_menu) : null
-    if (!menu) return { ok: false, error: 'немає меню дій на картці' }
+    const menu = clickable(card, sel.card_menu_text) || (sel.card_menu ? card.querySelector(sel.card_menu) : null)
+    if (!menu) return { ok: false, error: 'на картці немає кнопки «Respond to Brief»' }
     menu.click()
-    return { ok: true, step: 'menu' }
+    return { ok: true, step: 'menu', clicked: (menu.innerText || '').trim().slice(0, 40) }
   }
 
   function pickFormItem(sel) {
     const item = clickable(document, sel.form_open_text)
-    if (!item) return { ok: false, error: 'у меню немає пункту подачі' }
+    if (!item) return { ok: false, error: 'у меню «Respond to Brief» немає пункту «Send a message»' }
     item.click()
     return { ok: true }
   }
@@ -197,11 +202,24 @@
     const f = formRoot(sel)
     if (!f) return { ok: false, error: 'форма подачі не відкрилась' }
     setValue(f.ta, message)
-    const minEl = deepOne(sel.form_cost_min, scope(f)) || deepOne(sel.form_cost_min)
-    const maxEl = deepOne(sel.form_cost_max, scope(f)) || deepOne(sel.form_cost_max)
-    if (minEl) setValue(minEl, String(min))
-    if (maxEl) setValue(maxEl, String(max))
-    return { ok: true, cost: !!(minEl && maxEl) }
+    let minEl = deepOne(sel.form_cost_min, scope(f)) || deepOne(sel.form_cost_min)
+    let maxEl = deepOne(sel.form_cost_max, scope(f)) || deepOne(sel.form_cost_max)
+    // Cost Estimate without telling names: the two number fields of the form, in order
+    if (!minEl || !maxEl || minEl === maxEl) {
+      const nums = deepAll('input', scope(f)).filter(visible)
+        .filter(el => /^(number|text|tel)?$/i.test(el.getAttribute('type') || '') && el !== f.ta &&
+          /min|max|cost|budget|price|estimate|\$|^$/i.test(`${el.name} ${el.placeholder} ${el.getAttribute('aria-label') || ''} ${el.closest('label')?.innerText || ''}`) &&
+          (el.getAttribute('type') === 'number' || el.inputMode === 'numeric' || el.inputMode === 'decimal' || /min|max|cost|\$/i.test(`${el.name} ${el.placeholder}`)))
+      const pick = list => list.filter(el => el !== f.ta)
+      if (nums.length >= 2) { minEl = nums[0]; maxEl = nums[1] } else {
+        const all = pick(deepAll('input[type="number"], input[inputmode="numeric"], input[inputmode="decimal"]').filter(visible))
+        if (all.length >= 2) { minEl = all[0]; maxEl = all[1] }
+      }
+    }
+    if (!minEl || !maxEl) return { ok: false, error: 'не знайшов поля Cost Estimate (мінімум / максимум)' }
+    setValue(minEl, String(min))
+    setValue(maxEl, String(max))
+    return { ok: true, cost: true }
   }
 
   function submitForm(sel) {
@@ -210,14 +228,22 @@
     const btn = clickable(scope(f), sel.form_submit_text) || clickable(document, sel.form_submit_text)
     if (!btn) return { ok: false, error: 'немає кнопки відправки' }
     if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return { ok: false, error: 'кнопка відправки неактивна (перевір поля Cost Estimate)' }
+    // "Message sent" may already sit on other cards: only a NEW one counts
+    window.__gxSuccessBefore = successCount(sel)
     btn.click()
     return { ok: true }
+  }
+
+  function successCount(sel, t = deepText()) {
+    const rx = new RegExp(sel.success_re || (sel.success_text || 'Intro message sent').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+    return (t.match(rx) || []).length
   }
 
   function successShown(sel) {
     const t = deepText()
     const err = /(error|something went wrong|not enough credits|must be (less|greater))/i.exec(t)
-    return { ok: t.includes(sel.success_text || 'Intro message sent'), error: err ? err[0] : null }
+    const ok = successCount(sel, t) > (window.__gxSuccessBefore ?? 0)
+    return { ok, error: err ? err[0] : null }
   }
 
   // ---- inbox / threads ---------------------------------------------------

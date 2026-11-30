@@ -44,7 +44,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
     }
 
     case 'queue':
-      return json({ action: await takeAction(acc) })
+      return json({ action: await takeAction(acc, body.version ? String(body.version) : undefined) })
 
     case 'result':
       return json(await recordResult(acc, body as never))

@@ -552,16 +552,32 @@ export async function sweepStale() {
   }
 }
 
-export async function takeAction(acc: Account) {
+// Sends need the extension that knows Dribbble's "Respond to Brief" flow
+export const MIN_SEND_VERSION = '1.2.0'
+const older = (v: string | undefined | null, min: string) => {
+  const a = String(v ?? '0').split('.').map(Number), b = min.split('.').map(Number)
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0)
+  return false
+}
+
+export async function takeAction(acc: Account, extVersion?: string) {
   acc = await resumeIfDue(acc)
   if (acc.status !== 'active') return null
   await sweepStale()
+  const sendsAllowed = !older(extVersion ?? acc.ext_version, MIN_SEND_VERSION)
+  if (!sendsAllowed) {
+    const day = now().slice(0, 10)
+    if ((await getMarker(`oldext_${acc.id}`)) !== day) {
+      await setMarker(`oldext_${acc.id}`, day)
+      await notify(`⬆️ ${accLabel(acc)}: онови розширення до ${MIN_SEND_VERSION} — до того біди стоять у черзі й не відправляються.`, { urgent: true })
+    }
+  }
   // Approved sends always go first; reading brief pages ("detail") waits —
   // otherwise a big scan puts dozens of page reads ahead of the admin's bids
   const pending = (kinds: string[]) => supabaseAdmin.from('outreach_actions')
     .select('*').eq('account_id', acc.id).eq('status', 'pending').in('kind', kinds)
     .order('created_at', { ascending: true }).limit(1)
-  let { data: rows } = await pending(['bid', 'followup'])
+  let { data: rows } = sendsAllowed ? await pending(['bid', 'followup']) : { data: [] as Record<string, unknown>[] }
   if (!rows?.length) ({ data: rows } = await pending(['detail']))
   const a = rows?.[0]
   if (!a) return null

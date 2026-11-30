@@ -26,7 +26,18 @@ Supabase pg_cron every 15 min ──────────►  /api/cron/outre
 - Each extension call also runs a throttled server pass (`tickIfIdle`, ≥2 min apart),
   so the autopilot moves even without pg_cron while any extension is alive.
 
-## Rules (from Kyrylo's doc, as implemented)
+## Bidding playbook (30.11.2026) — current
+
+Letters follow `src/lib/outreach/playbook.ts` (Ivan's Gudrix Bidding Playbook): three moves (hook → 1–2 cases from the
+client's industry with "Label: URL" → one diagnostic question), 70–130 words, signature "Ivan" + platform profile line,
+hook type A–D never repeated twice in a row, no price / "concept" / contacts / exclamation marks, the only allowed figure
+is Croudy (AI-04) +60%. The case library (33 Dribbble + 12 Behance, `supabase/outreach_playbook_cases.sql`) lives in
+`outreach_cases`. Dribbble letters use only Dribbble cases and never mention Behance; Behance letters may use Behance
+and Dribbble cases. Budget floor $1,000, Cost Estimate = the client's budget (never below the floor), one follow-up
+after 2 days, never write to the same client twice. No close case → the letter goes without a link and comes as a card
+("бриф для Івана"). Each sent letter records its case codes and hook type in the proposal notes.
+
+## Rules (from Kyrylo's doc, as first implemented — superseded where the playbook differs)
 
 - Filter (`filter.ts`): website / landing / redesign / web UI pass; logo, illustration, video,
   mobile app, copywriting fail unless the brief is clearly also a website; e-commerce

@@ -69,22 +69,22 @@ export const DEFAULT_SELECTORS: OutreachSettings['selectors'] = {
 export const DEFAULTS: OutreachSettings = {
   auto_enabled: false,
   followups_auto: true,
-  budget_floor_usd: 300,
+  budget_floor_usd: 1000,
   services: DEFAULT_SERVICES,
   min_score_auto: 60,
   pass_limit: 2,
   max_failures_24h: 3,
-  repeat_client_days: 14,
-  followup_days: [3, 7, 14],
-  followup_gap_hours: 48,
+  repeat_client_days: 3650,   // the playbook: never write to the same client twice
+  followup_days: [2],         // the playbook: one follow-up, 2 days after the first letter
+  followup_gap_hours: 40,
   stop_topics: [],
   lead_magnets: [
     'three quick fixes for how the site shows up in Google and ChatGPT',
     'a short page plan in plain text',
     'a one-page plan with dates',
   ],
-  identity: 'Gudrix — a design and development studio. We design and build websites, web and mobile apps, and brand identities (logos) for real companies.',
-  no_budget_cost: { min: 1000, max: 2500 },
+  identity: 'Gudrix — a UX/UI design and development studio with offices in London and Tallinn. We make websites, platforms and dashboards for real estate, manufacturing and logistics; most often Webflow and CMS websites.',
+  no_budget_cost: { min: 1000, max: 2000 },
   digest_hours: 6,
   rate_limit_pause_hours: 3,
   selectors: DEFAULT_SELECTORS,

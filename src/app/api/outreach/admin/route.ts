@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
     const [accounts, settings, cases] = await Promise.all([
       supabaseAdmin.from('outreach_bot_accounts').select(ACCOUNT_COLS).order('created_at'),
       getSettings(),
-      supabaseAdmin.from('outreach_cases').select('*').order('created_at'),
+      supabaseAdmin.from('outreach_cases').select('*').order('platform', { ascending: false }).order('code'),
     ])
     if (accounts.error) {
       // Show the real reason: a missing table, a stale schema cache or a bad key look alike otherwise
@@ -78,7 +78,7 @@ export async function GET(req: NextRequest) {
 }
 
 const ACCOUNT_FIELDS = ['platform', 'handle', 'owner_name', 'sender_name', 'voice', 'auto_send', 'daily_limit', 'followup_daily_limit', 'min_credits', 'status']
-const CASE_FIELDS = ['account_id', 'title', 'client', 'fits', 'url', 'proof', 'active']
+const CASE_FIELDS = ['account_id', 'platform', 'code', 'label', 'industry', 'kind', 'title', 'fits', 'url', 'extra_urls', 'proofs', 'active']
 const pick = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k]]))
 
 export async function POST(req: NextRequest) {
@@ -122,8 +122,8 @@ export async function POST(req: NextRequest) {
       const row = pick(body, CASE_FIELDS)
       if (row.account_id === '') row.account_id = null
       if (!id && (!row.title || !row.url)) return bad('Потрібні назва і посилання')
-      if (row.url && !/^https:\/\//.test(String(row.url))) return bad('Посилання має починатися з https://')
-      if (row.proof && /%|\d+x\b/i.test(String(row.proof))) return bad('Рядок-доказ — тільки абсолютні числа, без відсотків і множників')
+      if (row.url && !/^https:\/\/(www\.)?(dribbble\.com\/shots\/|behance\.net\/gallery\/)/.test(String(row.url))) return bad('Посилання — тільки шот Dribbble або кейс Behance')
+      if (row.platform && !['dribbble', 'behance'].includes(String(row.platform))) return bad('Платформа: dribbble або behance')
       const q = id
         ? supabaseAdmin.from('outreach_cases').update(row).eq('id', id)
         : supabaseAdmin.from('outreach_cases').insert(row)

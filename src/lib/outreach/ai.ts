@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk'
 import supabaseAdmin from '@/lib/supabaseAdmin'
+import { BID_RULES, FOLLOWUP_RULES, SELECTION_RULES, PROFILE_LINE } from './playbook'
 
 // Claude for the outreach autopilot: a cheap model scores a job, a stronger
 // one writes the bid / follow-up. Each call retries on overload, then tries
@@ -54,7 +55,7 @@ async function structured<T>(purpose: string, models: string[], opts: {
         .stream({
           model,
           max_tokens: opts.maxTokens,
-          system: opts.system,
+          system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral' } }],
           tools: [{ ...opts.tool, input_schema: opts.tool.input_schema as Anthropic.Tool.InputSchema }],
           tool_choice: { type: 'tool', name: opts.tool.name },
           messages: [{ role: 'user', content: opts.user }],
@@ -88,10 +89,10 @@ export interface Score { score: number; website: boolean; real_company: boolean;
 export async function scoreJob(job: { title?: string | null; brief?: string | null; budget_text?: string | null }, identity: string, services: string[] = []): Promise<Score> {
   const r = await structured<Score>('score', [SCORE_MODEL, BID_MODEL, FALLBACK_MODEL], {
     system:
-      `You screen freelance job briefs for this studio: ${identity}\n` +
+      `You screen freelance job briefs for this studio: ${identity}\n\n${SELECTION_RULES}\n\n` +
       (services.length ? `Services the studio takes on: ${services.join('; ')}.\n` : '') +
-      'Score 0-100 how well the brief fits: work from that list for a real company scores high; ' +
-      'vague, scammy, out-of-scope or tiny jobs score low. The reason is one short sentence in Ukrainian.\n' + DATA_NOTE,
+      'Score 0-100: ICP briefs (priority 1) score 80+, priority 2 60–80, priority 3 40–70 depending on how specific it is; ' +
+      'briefs to skip score below 30 and website=false. The reason is one short sentence in Ukrainian.\n' + DATA_NOTE,
     user: `<brief>\nTitle: ${job.title ?? '—'}\nBudget: ${job.budget_text ?? '—'}\n\n${(job.brief ?? '').slice(0, 6000)}\n</brief>`,
     tool: {
       name: 'job_score',
@@ -117,95 +118,97 @@ export async function scoreJob(job: { title?: string | null; brief?: string | nu
   }
 }
 
-export interface CaseRow { id: string; title: string; client: string | null; fits: string | null; url: string; proof: string | null }
+export interface CaseRow {
+  id: string
+  code: string | null
+  platform: string | null
+  title: string
+  label: string | null
+  industry: string | null
+  kind: string | null
+  fits: string | null
+  url: string
+  extra_urls: string[] | null
+  proofs: string[] | null
+}
 
 function casesBlock(cases: CaseRow[]) {
-  return cases.map(c =>
-    `- id=${c.id} | ${c.title} | client: ${c.client ?? '—'} | fits: ${c.fits ?? '—'} | url: ${c.url}` +
-    (c.proof ? ` | proof (verbatim only): "${c.proof}"` : ''),
-  ).join('\n')
+  return cases.map(c => [
+    `${c.code ?? c.id} · ${c.title} · industry: ${c.industry ?? '—'} · type: ${c.kind ?? '—'} · when: ${c.fits ?? '—'}`,
+    `  label: ${c.label ?? c.title}`,
+    `  main link: ${c.url}`,
+    ...(c.extra_urls?.length ? [`  extra shots (follow-ups only): ${c.extra_urls.join(' , ')}`] : []),
+    ...(c.proofs ?? []).map(p => `  proof: ${p}`),
+  ].join('\n')).join('\n\n')
 }
 
-function voiceLine(voice: 'we' | 'i', sender: string | null) {
-  return voice === 'i'
-    ? `Write in first person singular ("I") as ${sender || 'the designer'}.`
-    : `Write as the studio ("we"), signed by nobody.`
-}
-
-const BANNED = 'Never write: "I\'ve built this before", "free to start", "no commitment", a request for a call, the client\'s full name, ' +
-  'any price or number of money, contacts or messengers, percentages, more than one emoji, the client\'s platform name ' +
-  '(WordPress, Shopify, Framer, Webflow…) unless a used case mentions it.'
+export interface BidDraft { bid: string; hook_type: string; case_codes: string[]; no_close_case: boolean }
 
 export async function writeBid(input: {
   job: { title?: string | null; brief?: string | null; budget_text?: string | null }
-  firstName: string
+  firstName: string | null
+  platform: string
   cases: CaseRow[]
-  leadMagnets: string[]
-  identity: string
-  voice: 'we' | 'i'
-  sender: string | null
+  lastHook?: string | null
   problem?: string   // why the previous attempt failed the check
-}): Promise<string> {
-  const r = await structured<{ bid: string }>('bid', [BID_MODEL, FALLBACK_MODEL], {
+}): Promise<BidDraft> {
+  const platform = input.platform === 'behance' ? 'behance' : 'dribbble'
+  const r = await structured<BidDraft>('bid', [BID_MODEL, FALLBACK_MODEL], {
     system:
-      `You write short intro messages (bids) on Dribbble for: ${input.identity}\n` +
-      `${voiceLine(input.voice, input.sender)}\n` +
-      'Exactly 7 lines, at most 70 words in total:\n' +
-      `1. "Hello ${input.firstName}!" — exactly this, never "Hi".\n` +
-      '2. The client\'s situation in their own words plus its consequence: use you / your and which means / that means / because / so; ' +
-      'no I / we / my / our in this line.\n' +
-      '3-6. Two cases from the list with their urls, format: [CASE] — [who, up to 6 words]: [line]. ' +
-      'Exactly ONE of the two carries its proof line, copied verbatim. Use only urls from the list.\n' +
-      '7. A question offering to send or show one lead magnet. If the brief itself says what to send, offer exactly that.\n' +
-      BANNED + '\n' + DATA_NOTE,
+      BID_RULES + `\n\nPLATFORM: ${platform}. The letter ends with:\nIvan\n${PROFILE_LINE[platform]}\n\n` +
+      `CASE LIBRARY for this platform (use only these links):\n\n${casesBlock(input.cases)}\n\n` + DATA_NOTE,
     user:
-      `<brief>\nTitle: ${input.job.title ?? '—'}\nBudget: ${input.job.budget_text ?? '—'}\n\n${(input.job.brief ?? '').slice(0, 6000)}\n</brief>\n\n` +
-      `<cases>\n${casesBlock(input.cases)}\n</cases>\n\n` +
-      `<lead_magnets>\n${input.leadMagnets.map(m => `- ${m}`).join('\n')}\n</lead_magnets>` +
-      (input.problem ? `\n\nThe previous draft was rejected by the checker: ${input.problem}. Fix exactly that.` : ''),
+      `<brief>\nTitle: ${input.job.title ?? '—'}\nBudget: ${input.job.budget_text ?? '—'}\n` +
+      `Client first name: ${input.firstName ?? 'unknown — do not address by name'}\n\n${(input.job.brief ?? '').slice(0, 6000)}\n</brief>\n\n` +
+      (input.lastHook ? `The previous letter used hook type ${input.lastHook}; use a different type.\n` : '') +
+      (input.problem ? `\nThe previous draft was rejected by the checker: ${input.problem}. Fix exactly that.` : ''),
     tool: {
       name: 'bid',
-      description: 'Return the bid text, lines separated by \\n.',
-      input_schema: { type: 'object', properties: { bid: { type: 'string' } }, required: ['bid'] },
+      description: 'Return the letter and what it used.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          bid: { type: 'string', description: 'The full letter including the two signature lines, paragraphs separated by blank lines' },
+          hook_type: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+          case_codes: { type: 'array', items: { type: 'string' }, description: 'Codes of the cases linked in the letter' },
+          no_close_case: { type: 'boolean', description: 'True when no case in the library is close to this brief' },
+        },
+        required: ['bid', 'hook_type', 'case_codes', 'no_close_case'],
+      },
     },
-    maxTokens: 800,
+    maxTokens: 1200,
   })
-  return String(r.bid ?? '').trim()
-}
-
-const FU_RULES: Record<number, string> = {
-  1: 'Follow-up 1, at most 70 words: one detail from the brief plus its consequence → one case from the list (not the ones already used) → a question "should I send…?".',
-  2: 'Follow-up 2, at most 50 words: another case or another proof → end with exactly "Is this still open, or have you picked someone?"',
-  3: 'Follow-up 3, at most 25 words, no links: "I\'ll leave it here. Is [the project in 2-4 words] still going ahead?"',
+  return {
+    bid: String(r.bid ?? '').trim(),
+    hook_type: String(r.hook_type ?? ''),
+    case_codes: Array.isArray(r.case_codes) ? r.case_codes.map(String) : [],
+    no_close_case: !!r.no_close_case,
+  }
 }
 
 export async function writeFollowup(input: {
-  stage: 1 | 2 | 3
   job: { title?: string | null; brief?: string | null }
-  firstName: string
+  firstName: string | null
+  platform: string
   usedText: string
   cases: CaseRow[]
-  identity: string
-  voice: 'we' | 'i'
-  sender: string | null
   problem?: string
 }): Promise<string> {
+  const platform = input.platform === 'behance' ? 'behance' : 'dribbble'
   const r = await structured<{ text: string }>('followup', [BID_MODEL, FALLBACK_MODEL], {
     system:
-      `You write follow-ups on Dribbble for: ${input.identity}\n${voiceLine(input.voice, input.sender)}\n` +
-      `Start with "Hello ${input.firstName}!" (never "Hi"). ${FU_RULES[input.stage]}\n` +
-      'Never write: "Still thinking about", "on my mind", a call, free, "never heard back", percentages, contacts, prices.\n' + DATA_NOTE,
+      FOLLOWUP_RULES + `\n\nPLATFORM: ${platform}. End with:\nIvan\n${PROFILE_LINE[platform]}\n\n` +
+      `CASE LIBRARY for this platform:\n\n${casesBlock(input.cases)}\n\n` + DATA_NOTE,
     user:
-      `<brief>\nTitle: ${input.job.title ?? '—'}\n\n${(input.job.brief ?? '').slice(0, 4000)}\n</brief>\n\n` +
-      `<already_sent>\n${input.usedText.slice(0, 3000)}\n</already_sent>\n\n` +
-      `<cases>\n${casesBlock(input.cases)}\n</cases>` +
+      `<brief>\nTitle: ${input.job.title ?? '—'}\nClient first name: ${input.firstName ?? 'unknown'}\n\n${(input.job.brief ?? '').slice(0, 4000)}\n</brief>\n\n` +
+      `<first_letter>\n${input.usedText.slice(0, 3000)}\n</first_letter>` +
       (input.problem ? `\n\nThe previous draft was rejected: ${input.problem}. Fix exactly that.` : ''),
     tool: {
       name: 'followup',
-      description: 'Return the follow-up text.',
+      description: 'Return the follow-up text including the signature lines.',
       input_schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
     },
-    maxTokens: 600,
+    maxTokens: 800,
   })
   return String(r.text ?? '').trim()
 }

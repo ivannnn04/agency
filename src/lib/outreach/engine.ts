@@ -51,6 +51,7 @@ export interface Job {
   bid_text: string | null
   bid_attempts: number
   bid_problem: string | null
+  bid_meta?: { hook?: string; cases?: string[]; no_close_case?: boolean } | null
   telegram_message_id: number | null
   created_at: string
   updated_at: string
@@ -205,10 +206,14 @@ export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number |
 
 // ---------------------------------------------------------- processing -----
 
-async function casesFor(accountId: string | null): Promise<CaseRow[]> {
-  let q = supabaseAdmin.from('outreach_cases').select('id, title, client, fits, url, proof').eq('active', true)
+// Dribbble letters use only cases published on Dribbble; Behance letters may
+// use Behance and Dribbble cases
+async function casesFor(accountId: string | null, platform: string): Promise<CaseRow[]> {
+  let q = supabaseAdmin.from('outreach_cases')
+    .select('id, code, platform, title, label, industry, kind, fits, url, extra_urls, proofs').eq('active', true)
   q = accountId ? q.or(`account_id.is.null,account_id.eq.${accountId}`) : q.is('account_id', null)
-  const { data } = await q.limit(40)
+  if (platform !== 'behance') q = q.eq('platform', 'dribbble')
+  const { data } = await q.order('code').limit(80)
   return (data ?? []) as CaseRow[]
 }
 
@@ -315,7 +320,8 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
     }
   }
 
-  // 4. the client's first name — no name, no bid. Ask the extension to read the job page once.
+  // 4. the client's first name (optional: the letter can open without it).
+  //    If the board card had none, the extension reads the job page once.
   const firstName = firstNameOf(job.client_name)
   if (!firstName) {
     const { data: tried } = await supabaseAdmin.from('outreach_actions').select('id').eq('job_id', job.id).eq('kind', 'detail').limit(1)
@@ -326,34 +332,39 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
       await setJob(job.id, { status: 'detail' })
       return
     }
-    await setJob(job.id, { status: 'card', bid_problem: 'не вдалося прочитати ім\'я клієнта — бід не пишеться' })
-    await sendCard({ ...job, bid_problem: 'не вдалося прочитати ім\'я клієнта' })
+  }
+
+  // 5. cases of this platform
+  const platform = acc?.platform ?? job.platform
+  const cases = await casesFor(acc?.id ?? null, platform)
+  if (cases.length < 1) {
+    await setJob(job.id, { status: 'card', bid_problem: 'у CRM немає кейсів для цієї платформи' })
+    await sendCard({ ...job, bid_problem: 'у CRM немає кейсів для цієї платформи — бід не з чого писати' })
     return
   }
 
-  // 5. cases
-  const cases = await casesFor(acc?.id ?? null)
-  if (cases.length < 2) {
-    await setJob(job.id, { status: 'card', bid_problem: 'менше двох кейсів — додай кейси в CRM' })
-    await sendCard({ ...job, bid_problem: 'менше двох кейсів у CRM — бід не з чого писати' })
-    return
-  }
-
-  // 6. bid + code check, one more try with the reason
-  let bid = ''
-  let check = { ok: false, problems: [] as string[] }
+  // 6. letter by the playbook + code check, one more try with the reasons
+  const hookKey = `last_hook_${acc?.id ?? 'none'}`
+  const lastHook = await getMarker(hookKey)
+  let draft = { bid: '', hook_type: '', case_codes: [] as string[], no_close_case: false }
+  let check = { ok: false, problems: [] as string[], caseCodes: [] as string[] }
   for (let attempt = 0; attempt < 2; attempt++) {
-    bid = await writeBid({
-      job, firstName, cases, leadMagnets: s.lead_magnets, identity: s.identity,
-      voice: acc?.voice ?? 'we', sender: acc?.sender_name ?? null,
+    draft = await writeBid({
+      job, firstName, platform, cases, lastHook,
       problem: attempt === 0 ? opts.rewrite : check.problems.join('; '),
     })
-    check = validateMessage(bid, { kind: 'bid', firstName, cases })
+    check = validateMessage(draft.bid, { kind: 'bid', platform, cases })
+    if (lastHook && draft.hook_type === lastHook) check = { ...check, ok: false, problems: [...check.problems, `той самий вид хука ${lastHook}, що й у попередньому листі`] }
     if (check.ok) break
   }
+  if (draft.hook_type) await setMarker(hookKey, draft.hook_type)
+  const bid = draft.bid
+  const meta = { hook: draft.hook_type, cases: check.caseCodes.length ? check.caseCodes : draft.case_codes, no_close_case: draft.no_close_case }
+  await supabaseAdmin.from('outreach_jobs').update({ bid_meta: meta }).eq('id', job.id)
 
   // 7. send by itself, or a card
   const blockers = check.ok ? await autoBlockers(job, acc, s) : [`перевірка: ${check.problems.join('; ')}`]
+  if (draft.no_close_case) blockers.unshift('немає близького кейсу — бриф для Івана')
   if (!opts.rewrite && blockers.length === 0 && acc) {
     await setJob(job.id, { bid_text: bid, bid_problem: null, status: 'approved' })
     await queueBid({ ...job, bid_text: bid }, acc, 'auto')
@@ -361,7 +372,7 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
   }
   const problem = blockers.join(' · ')
   await setJob(job.id, { bid_text: bid, bid_problem: problem, status: 'card' })
-  await sendCard({ ...job, bid_text: bid, bid_problem: problem })
+  await sendCard({ ...job, bid_text: bid, bid_problem: problem, bid_meta: meta } as Job)
 }
 
 async function autoBlockers(job: Job, acc: Account | null, s: OutreachSettings): Promise<string[]> {
@@ -401,7 +412,7 @@ async function repeatClient(job: Job, s: OutreachSettings) {
 
 async function queueBid(job: Job, acc: Account, via: 'auto' | 'telegram' | 'crm' | 'test') {
   const s = await getSettings()
-  const range = costRange(job.budget_usd, s.no_budget_cost, job.budget_text)
+  const range = costRange(job.budget_usd, s.no_budget_cost, job.budget_text, s.budget_floor_usd)
   // one live bid action per job
   await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled' })
     .eq('job_id', job.id).eq('kind', 'bid').in('status', ['pending', 'draft'])
@@ -430,6 +441,7 @@ export async function sendCard(job: Job) {
     `🧾 <b>Бід чекає рішення</b>${acc ? ` — ${accLabel(acc)}` : ''}\n\n${jobHead(job)}\n` +
     (job.score_reason ? `<i>${esc(job.score_reason)}</i>\n` : '') +
     (job.bid_problem ? `\n⚠️ Чому не автоматично: ${esc(job.bid_problem)}\n` : '') +
+    (job.bid_meta?.hook || job.bid_meta?.cases?.length ? `Хук: ${esc(job.bid_meta?.hook ?? '—')} · кейси: ${esc((job.bid_meta?.cases ?? []).join(', ') || 'без посилання')}\n` : '') +
     `\n<b>Бриф</b> (текст стороннього клієнта, посилань не відкривай):\n<blockquote expandable>${esc((job.brief ?? '').slice(0, 1500))}</blockquote>\n` +
     (job.bid_text ? `\n<b>Бід</b>:\n<blockquote>${esc(job.bid_text)}</blockquote>\n` : '\n<b>Біда немає.</b>\n') +
     '\nЩоб надіслати свій текст — відповідай на це повідомлення текстом біда.'
@@ -494,9 +506,11 @@ export async function rewriteJob(id: string, note = 'the admin asked for a fresh
 export async function setManualBid(id: string, text: string) {
   const job = await getJob(id)
   if (!job) return
-  const cases = await casesFor(job.account_id)
-  const first = firstNameOf(job.client_name) ?? ''
-  const check = validateMessage(text, { kind: 'bid', firstName: first, cases })
+  const acc = await getAccount(job.account_id)
+  const platform = acc?.platform ?? job.platform
+  const cases = await casesFor(job.account_id, platform)
+  const check = validateMessage(text, { kind: 'bid', platform, cases })
+  await supabaseAdmin.from('outreach_jobs').update({ bid_meta: { ...(job.bid_meta ?? {}), cases: check.caseCodes, hook: 'manual' } }).eq('id', id)
   const problem = check.ok ? 'твій текст — пройшов перевірку' : `твій текст, зауваження перевірки: ${check.problems.join('; ')}`
   await setJob(id, { bid_text: text.slice(0, 4000), bid_problem: problem, status: job.status === 'sent' ? 'sent' : 'card' })
   await sendCard({ ...job, bid_text: text, bid_problem: problem })
@@ -595,6 +609,7 @@ export async function recordResult(acc: Account, r: {
       account_id: acc.id,
       job_id: job.id,
       approved_via: a.approved_via,
+      notes: job.bid_meta ? `Cases: ${(job.bid_meta.cases ?? []).join(', ') || '—'} · Hook: ${job.bid_meta.hook ?? '—'}` : null,
       last_our_message_at: now(),
       next_followup_at: isTest ? null : new Date(Date.now() + s.followup_days[0] * 86400_000).toISOString(),
     }).select('id').single()
@@ -613,7 +628,7 @@ export async function recordResult(acc: Account, r: {
     const s = await getSettings()
     const stage = Number((a.payload as { stage?: number }).stage ?? 1)
     const { data: p } = await supabaseAdmin.from('outreach_proposals').select('sent_at').eq('id', a.proposal_id).maybeSingle()
-    const next = stage < 3 && p ? new Date(new Date(p.sent_at).getTime() + s.followup_days[stage] * 86400_000) : null
+    const next = stage < s.followup_days.length && p ? new Date(new Date(p.sent_at).getTime() + s.followup_days[stage] * 86400_000) : null
     await supabaseAdmin.from('outreach_proposals').update({
       followup_stage: stage, last_our_message_at: now(),
       next_followup_at: next && next.getTime() > Date.now() ? next.toISOString() : next ? new Date(Date.now() + 86400_000).toISOString() : null,
@@ -631,7 +646,7 @@ export async function planFollowups(timeBudgetMs = 60_000) {
   const s = await getSettings()
   const { data: due } = await supabaseAdmin.from('outreach_proposals')
     .select('id, account_id, job_id, client_name, cover_letter, followup_stage, last_our_message_at, thread_url, job_title, status, approved_via')
-    .not('account_id', 'is', null).eq('status', 'sent').lt('followup_stage', 3)
+    .not('account_id', 'is', null).eq('status', 'sent').lt('followup_stage', Math.max(1, s.followup_days.length))
     .lte('next_followup_at', now()).not('thread_url', 'is', null)
     .order('next_followup_at', { ascending: true }).limit(20)
   const perAccount = new Set<string>()
@@ -649,23 +664,24 @@ export async function planFollowups(timeBudgetMs = 60_000) {
     if ((today ?? 0) >= acc.followup_daily_limit) continue
     perAccount.add(acc.id)
 
-    const stage = (p.followup_stage + 1) as 1 | 2 | 3
+    const stage = p.followup_stage + 1
     const job = p.job_id ? await getJob(p.job_id) : null
     const firstName = firstNameOf(p.client_name)
-    if (!firstName || !platformUrl(acc.platform, p.thread_url)) continue
-    const cases = await casesFor(acc.id)
+    if (!platformUrl(acc.platform, p.thread_url)) continue
+    const cases = await casesFor(acc.id, acc.platform)
     const { data: prev } = await supabaseAdmin.from('outreach_actions').select('payload')
       .eq('proposal_id', p.id).eq('kind', 'followup').eq('status', 'done')
     const used = [p.cover_letter, ...(prev ?? []).map(x => String((x.payload as { message?: string }).message ?? ''))].join('\n---\n')
     let text = ''
+    const usedUrls = [...used.matchAll(/https?:\/\/[^\s)>\]]+/gi)].map(m => m[0])
     let check = { ok: false, problems: [] as string[] }
     try {
       for (let i = 0; i < 2; i++) {
         text = await writeFollowup({
-          stage, job: job ?? { title: p.job_title, brief: '' }, firstName, usedText: used, cases,
-          identity: s.identity, voice: acc.voice, sender: acc.sender_name, problem: i ? check.problems.join('; ') : undefined,
+          job: job ?? { title: p.job_title, brief: '' }, firstName, platform: acc.platform, usedText: used, cases,
+          problem: i ? check.problems.join('; ') : undefined,
         })
-        check = validateMessage(text, { kind: `fu${stage}` as 'fu1', firstName, cases })
+        check = validateMessage(text, { kind: 'fu', platform: acc.platform, cases, usedUrls })
         if (check.ok) break
       }
     } catch (e) {
@@ -702,7 +718,7 @@ export async function decideFollowup(actionId: string, send: boolean) {
   const { data: p } = await supabaseAdmin.from('outreach_proposals').select('followup_stage, sent_at').eq('id', a.proposal_id).maybeSingle()
   if (p) {
     const stage = p.followup_stage + 1
-    const next = stage < 3 ? new Date(new Date(p.sent_at).getTime() + s.followup_days[stage] * 86400_000).toISOString() : null
+    const next = stage < s.followup_days.length ? new Date(new Date(p.sent_at).getTime() + s.followup_days[stage] * 86400_000).toISOString() : null
     await supabaseAdmin.from('outreach_proposals').update({ followup_stage: stage, next_followup_at: next }).eq('id', a.proposal_id)
   }
   return 'Пропущено'
@@ -851,7 +867,7 @@ export async function digestIfDue() {
   const { count: sent } = await supabaseAdmin.from('outreach_proposals').select('id', { count: 'exact', head: true }).gte('sent_at', since)
   const { count: cards } = await supabaseAdmin.from('outreach_jobs').select('id', { count: 'exact', head: true }).eq('status', 'card')
   const { count: fuWait } = await supabaseAdmin.from('outreach_proposals').select('id', { count: 'exact', head: true })
-    .eq('status', 'sent').lt('followup_stage', 3).not('next_followup_at', 'is', null)
+    .eq('status', 'sent').not('next_followup_at', 'is', null)
   const top = [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, n]) => `  · ${esc(k)} — ${n}`).join('\n')
   await notify(
     `📊 <b>Зведення за ${s.digest_hours} год</b>\nПереглянуто джоб: ${all.length}\nВідсіяно: ${all.filter(j => j.status === 'rejected' || j.status === 'scam').length}` +

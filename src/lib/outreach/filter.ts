@@ -24,13 +24,15 @@ export function parseBudgetUsd(text: string | null | undefined): number | null {
 
 // Form range from the job budget: "$700" → $500–700, "$2,000 - $3,000" →
 // $2,000–3,000 (min strictly below max, as the Dribbble form demands)
-export function costRange(budgetUsd: number | null, fallback: { min: number; max: number }, budgetText?: string | null) {
+export function costRange(budgetUsd: number | null, fallback: { min: number; max: number }, budgetText?: string | null, floor = 0) {
   if (!budgetUsd || budgetUsd < 100) return fallback
-  const max = Math.round(budgetUsd)
+  let max = Math.round(budgetUsd)
   const nums = (budgetText ?? '').replace(/,/g, '').match(/\d+(?:\.\d+)?\s*k?/gi)?.map(n => parseFloat(n) * (/k/i.test(n) ? 1000 : 1)).filter(n => n >= 50) ?? []
   const low = nums.length >= 2 ? Math.min(...nums) : null
-  let min = low != null && low < max && !/€|eur/i.test(budgetText ?? '') ? Math.round(low) : Math.floor((max * 0.72) / 50) * 50
-  if (min >= max) min = Math.max(50, max - 50)
+  let min = low != null && low < max && !/€|eur/i.test(budgetText ?? '') ? Math.round(low) : Math.floor((max * 0.8) / 50) * 50
+  // never below the floor; the form needs min strictly below max
+  if (floor && min < floor) min = floor
+  if (min >= max) max = min + 100
   return { min, max }
 }
 

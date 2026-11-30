@@ -1,79 +1,102 @@
-// Code check of every bid and follow-up BEFORE it can be sent. Claude writes,
-// this decides. A failed check → one more attempt with the reason, then a
-// Telegram card for the admin.
+// Code check of every bid and follow-up BEFORE it can be sent, by the Gudrix
+// bidding playbook. Claude writes, this decides. A failed check → one more
+// attempt with the reasons, then a Telegram card for the admin.
 
-export interface CaseRef { title: string; client: string | null; fits: string | null; url: string; proof: string | null }
+import { PROFILE_LINE, PROFILE_URL } from './playbook'
 
-const PLATFORMS = ['wordpress', 'shopify', 'framer', 'webflow', 'wix', 'squarespace', 'bubble', 'tilda', 'elementor', 'hubspot']
-const BANNED = [
-  "i've built this before", 'i have built this before', 'free to start', 'no commitment', 'no obligation',
-  'still thinking about', 'on my mind', 'never heard back', 'free of charge', 'for free',
-]
+export interface CaseRef { code?: string | null; url: string; extra_urls?: string[] | null; platform?: string | null }
+
 const URL_RE = /https?:\/\/[^\s)>\]]+/gi
 const EMOJI_RE = /\p{Extended_Pictographic}/gu
+const BANNED = [
+  'concept', 'one quick question', 'one more example', 'did you see my message', 'i hope you are well',
+  'my name is', 'i know how to', "i've built this before", 'free to start', 'no commitment',
+]
 
-export function words(text: string) {
-  return text.replace(URL_RE, 'link').split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length
-}
+export const words = (text: string) =>
+  text.replace(URL_RE, ' ').split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length
 
 const norm = (u: string) => u.replace(/[.,;:!?]+$/, '').replace(/\/+$/, '').replace(/^https?:\/\/(www\.)?/i, '').toLowerCase()
 
+// Links a letter on this platform may use: Dribbble — only Dribbble cases;
+// Behance — Behance and Dribbble cases
+export function allowedCaseUrls(cases: CaseRef[], platform: string) {
+  const ok = cases.filter(c => platform === 'behance' || (c.platform ?? 'dribbble') === 'dribbble')
+  return new Map(ok.flatMap(c => [c.url, ...(c.extra_urls ?? [])].map(u => [norm(u), c.code ?? ''] as const)))
+}
+
 export function validateMessage(text: string, opts: {
-  kind: 'bid' | 'fu1' | 'fu2' | 'fu3'
-  firstName: string
+  kind: 'bid' | 'fu'
+  platform: string
   cases: CaseRef[]
-}): { ok: boolean; problems: string[] } {
+  usedUrls?: string[]      // a follow-up never repeats a link from the first letter
+}): { ok: boolean; problems: string[]; caseCodes: string[] } {
   const problems: string[] = []
+  const platform = opts.platform === 'behance' ? 'behance' : 'dribbble'
   const t = text.trim()
-  const limit = { bid: 75, fu1: 75, fu2: 55, fu3: 28 }[opts.kind]
-  const n = words(t)
-  if (n > limit) problems.push(`${n} слів, максимум ${limit}`)
-  if (!t) problems.push('порожній текст')
+  const lines = t.split('\n').map(l => l.trim())
+  const nonEmpty = lines.filter(Boolean)
 
-  // Greeting: "Hello <first name>!" — never "Hi", never the full name
-  const first = t.split('\n')[0].trim()
-  const greet = /^Hello\s+([\p{L}'-]+)\s*!/u.exec(first)
-  if (!greet) problems.push('немає звертання «Hello <ім\'я>!» (тільки ім\'я, без прізвища)')
-  else if (greet[1].toLowerCase() !== opts.firstName.toLowerCase()) problems.push(`звертання не до «${opts.firstName}»`)
-  if (/^\s*(hi|hey)\b/i.test(t)) problems.push('«Hi» заборонено — тільки «Hello»')
-
-  // Links: only urls of our cases; follow-up 3 has none
-  const caseUrls = new Set(opts.cases.map(c => norm(c.url)))
-  const links = [...t.matchAll(URL_RE)].map(m => m[0])
-  for (const l of links) if (!caseUrls.has(norm(l))) problems.push(`чуже посилання: ${l}`)
-  if (opts.kind === 'fu3' && links.length > 0) problems.push('у третьому фолоуапі не має бути посилань')
-  if (opts.kind === 'bid' && links.length < 2) problems.push('потрібні два кейси з посиланнями')
-
-  // Proof lines: exactly one, verbatim, in a bid
-  const proofs = opts.cases.map(c => c.proof?.trim()).filter((p): p is string => !!p)
-  const usedProofs = proofs.filter(p => t.includes(p))
-  if (opts.kind === 'bid' && proofs.length > 0 && usedProofs.length !== 1) {
-    problems.push(usedProofs.length === 0 ? 'немає рядка-доказу (дослівно)' : 'більше одного рядка-доказу')
+  // Signature: "Ivan" then the profile line
+  const last = nonEmpty[nonEmpty.length - 1] ?? ''
+  const prev = nonEmpty[nonEmpty.length - 2] ?? ''
+  if (norm(last) !== norm(PROFILE_LINE[platform]) && !last.toLowerCase().startsWith(`${platform}:`)) {
+    problems.push(`останній рядок має бути «${PROFILE_LINE[platform]}»`)
   }
+  if (prev !== 'Ivan') problems.push('перед профілем має стояти підпис «Ivan»')
+  const body = nonEmpty.slice(0, -2).join('\n')
 
-  // Everything below is checked on the text WITHOUT the proof lines (they may hold numbers)
-  let rest = t
-  for (const p of usedProofs) rest = rest.split(p).join(' ')
-  rest = rest.replace(URL_RE, ' ')
-  if (/[$€£₴]\s?\d|\d\s?(k\b|usd|eur|dollars?|euros?)\b|\b(price|quote of|rate of|per hour|hourly)\b/i.test(rest)) problems.push('ціна в тексті')
-  if (/%|\bpercent\b|\b\d+x\b/i.test(rest)) problems.push('відсотки / множники')
-  if (/[\w.+-]+@[\w-]+\.\w+|\+?\d[\d\s().-]{7,}\d|\b(telegram|whatsapp|skype|signal|viber|calendly|linkedin)\b|(^|\s)@\w{3,}/i.test(rest)) {
+  const n = words(body)
+  const [min, max] = opts.kind === 'bid' ? [45, 140] : [25, 95]
+  if (n > max) problems.push(`${n} слів, максимум ${max - 10}`)
+  if (n < min && opts.kind === 'bid') problems.push(`${n} слів — закоротко, треба 70–130`)
+
+  // Opening: the hook, never a greeting card or an introduction
+  const first = (nonEmpty[0] ?? '').toLowerCase()
+  if (/^(hi|hey|dear|greetings|good (morning|afternoon|evening))\b/.test(first)) problems.push('не починати з привітання — першим іде хук')
+  if (/^(i'?m ivan|i am ivan|my name)/.test(first)) problems.push('представлення не може бути першим реченням')
+  if (/^you want\b/.test(first)) problems.push('не починати з «You want…»')
+
+  if (t.includes('!')) problems.push('знак оклику заборонено')
+  if ((t.match(EMOJI_RE) ?? []).length > 0) problems.push('емодзі заборонено')
+  if (/^\s*([-•*]|\d+\.)\s/m.test(body)) problems.push('списки заборонено')
+  if (t.includes('**')) problems.push('жирний шрифт заборонено')
+  const lower = t.toLowerCase()
+  for (const b of BANNED) if (lower.includes(b)) problems.push(`заборонено: «${b}»`)
+
+  // Links: only cases from the library on the allowed platform, plus the profile
+  const allowed = allowedCaseUrls(opts.cases, platform)
+  const profile = norm(PROFILE_URL[platform])
+  const links = [...t.matchAll(URL_RE)].map(m => m[0])
+  const caseLinks: string[] = []
+  for (const l of links) {
+    const k = norm(l)
+    if (k === profile) continue
+    if (!allowed.has(k)) problems.push(`посилання не з бібліотеки кейсів цієї платформи: ${l}`)
+    else caseLinks.push(k)
+  }
+  const codes = [...new Set(caseLinks.map(k => allowed.get(k) ?? '').filter(Boolean))]
+  if (opts.kind === 'bid' && caseLinks.length > 2) problems.push('більше двох кейсів')
+  if (opts.kind === 'bid' && codes.length < caseLinks.length) problems.push('два шоти одного кейсу')
+  if (opts.kind === 'fu' && caseLinks.length > 1) problems.push('у фоллоуапі максимум один кейс')
+  const used = new Set((opts.usedUrls ?? []).map(norm))
+  for (const k of caseLinks) if (used.has(k)) problems.push('кейс уже був у першому листі')
+
+  // Contacts and other platforms
+  let rest = t.replace(URL_RE, ' ')
+  if (/[\w.+-]+@[\w-]+\.\w+|\+?\d[\d\s().-]{8,}\d|\b(telegram|whatsapp|skype|signal|viber|calendly|linkedin|e-?mail|phone)\b/i.test(rest)) {
     problems.push('контакти / месенджери')
   }
-  if (/\b(call|calls|zoom|google meet|hop on|jump on|quick chat|schedule a)\b/i.test(rest)) problems.push('прохання про дзвінок')
-  const emoji = (t.match(EMOJI_RE) ?? []).length
-  if (emoji > 1) problems.push(`${emoji} емодзі, максимум 1`)
-  const lower = t.toLowerCase()
-  for (const b of BANNED) if (lower.includes(b)) problems.push(`заборонена фраза «${b}»`)
+  if (platform === 'dribbble' && /\bbehance\b/i.test(rest)) problems.push('на Dribbble не можна згадувати Behance')
+  if (/figma\.com/i.test(t)) problems.push('посилання на Figma заборонено')
 
-  // A platform name only when one of the used cases mentions it
-  const usedCases = opts.cases.filter(c => links.some(l => norm(l) === norm(c.url)))
-  const caseText = usedCases.map(c => `${c.title} ${c.client ?? ''} ${c.fits ?? ''}`).join(' ').toLowerCase()
-  for (const p of PLATFORMS) {
-    if (new RegExp(`\\b${p}\\b`, 'i').test(rest) && !caseText.includes(p)) problems.push(`назва платформи «${p}» без кейса про неї`)
-  }
+  // Money and numbers
+  rest = rest.replace(/inbound inquiries grew by 60%/gi, ' ')
+  if (/[$€£₴]\s?\d|\d\s?(k\b|usd|eur|gbp|dollars?|euros?)\b|\b(per hour|hourly|our rate|price is|cost is|quote of)\b/i.test(rest)) problems.push('ціна в тексті')
+  if (/%|\bpercent\b|\b\d+x\b/i.test(rest)) problems.push('цифра результату — дозволено лише Croudy +60%')
+  if (/60%/.test(t) && !codes.includes('AI-04')) problems.push('+60% можна тільки з кейсом Croudy (AI-04)')
 
-  return { ok: problems.length === 0, problems: [...new Set(problems)] }
+  return { ok: problems.length === 0, problems: [...new Set(problems)], caseCodes: codes }
 }
 
 // First name only, from whatever the page shows ("John D.", "john smith")

@@ -20,7 +20,10 @@ interface Job {
   client_name: string | null; status: string; reject_reason: string | null; score: number | null; score_reason: string | null
   account_id: string | null; bid_text: string | null; bid_problem: string | null; created_at: string
 }
-interface CaseRow { id: string; account_id: string | null; title: string; client: string | null; fits: string | null; url: string; proof: string | null; active: boolean }
+interface CaseRow {
+  id: string; account_id: string | null; platform: string | null; code: string | null; label: string | null; industry: string | null
+  kind: string | null; title: string; fits: string | null; url: string; extra_urls: string[] | null; proofs: string[] | null; active: boolean
+}
 type Settings = Record<string, unknown> & {
   auto_enabled: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; pass_limit: number
   max_failures_24h: number; repeat_client_days: number; stop_topics: string[]; lead_magnets: string[]; identity: string
@@ -359,45 +362,62 @@ function TextField({ label, value, onSave, area }: { label: string; value: strin
 // --------------------------------------------------------------- cases ----
 
 function Cases({ ov, reload }: { ov: Overview; reload: () => void }) {
-  const empty = { title: '', client: '', fits: '', url: '', proof: '', account_id: '' }
+  const empty = { platform: 'dribbble', code: '', label: '', title: '', industry: '', kind: '', fits: '', url: '', proof: '' }
   const [draft, setDraft] = useState(empty)
   const [err, setErr] = useState('')
+  const [filter, setFilter] = useState<'all' | 'dribbble' | 'behance'>('all')
   const save = async (body: Record<string, unknown>) => {
     setErr('')
     try { await admin({ op: 'case_save', ...body }); reload(); return true } catch (e) { setErr((e as Error).message); return false }
   }
+  const list = ov.cases.filter(c => filter === 'all' || (c.platform ?? 'dribbble') === filter)
   return (
     <div className="flex flex-col gap-2">
       <p className="text-xs text-gray-400">
-        Бід бере рівно два кейси й посилання тільки звідси. Рядок-доказ — дослівний, з абсолютним числом, з дозволу клієнта (без % і «×»).
-        Потрібно щонайменше два активні кейси, інакше біди приходять карткою.
+        Бібліотека з плейбука. У листі на Dribbble — тільки кейси Dribbble; на Behance — кейси Behance і Dribbble.
+        Лист бере 1–2 кейси з галузі клієнта; речення-доказ Claude адаптує під бриф.
       </p>
+      <div className="flex gap-1.5">
+        {(['all', 'dribbble', 'behance'] as const).map(k => (
+          <button key={k} onClick={() => setFilter(k)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium ${filter === k ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-500'}`}>
+            {k === 'all' ? `Усі · ${ov.cases.length}` : k === 'dribbble' ? `Dribbble · ${ov.cases.filter(c => (c.platform ?? 'dribbble') === 'dribbble').length}` : `Behance · ${ov.cases.filter(c => c.platform === 'behance').length}`}
+          </button>
+        ))}
+      </div>
       {err && <p className="text-xs text-red-500">{err}</p>}
-      {ov.cases.map(c => (
-        <div key={c.id} className={`bg-white rounded-2xl border border-gray-100 p-3 grid sm:grid-cols-2 gap-2 ${c.active ? '' : 'opacity-50'}`}>
-          <TextField label="Назва кейса" value={c.title} onSave={v => save({ id: c.id, title: v })} />
-          <TextField label="Посилання (шот або живий сайт)" value={c.url} onSave={v => save({ id: c.id, url: v })} />
-          <TextField label="Хто клієнт (до 6 слів)" value={c.client ?? ''} onSave={v => save({ id: c.id, client: v })} />
-          <TextField label="Коли доречний" value={c.fits ?? ''} onSave={v => save({ id: c.id, fits: v })} />
-          <TextField label="Рядок-доказ (необов'язково)" value={c.proof ?? ''} onSave={v => save({ id: c.id, proof: v || null })} />
-          <div className="flex items-end gap-2">
-            <select className={input} value={c.account_id ?? ''} onChange={e => save({ id: c.id, account_id: e.target.value })}>
-              <option value="">Усі акаунти</option>
-              {ov.accounts.map(a => <option key={a.id} value={a.id}>{a.handle}</option>)}
-            </select>
-            <button className={light} onClick={() => save({ id: c.id, active: !c.active })}>{c.active ? 'Вимкнути' : 'Увімкнути'}</button>
-            <button className={`${light} text-red-400`} onClick={async () => { if (confirm('Видалити кейс?')) { await admin({ op: 'case_delete', id: c.id }); reload() } }}><Trash2 size={12} /></button>
+      {list.map(c => (
+        <div key={c.id} className={`bg-white rounded-2xl border border-gray-100 p-3 ${c.active ? '' : 'opacity-50'}`}>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-md border ${c.platform === 'behance' ? 'bg-[#1769ff]/10 text-[#1769ff] border-[#1769ff]/30' : 'bg-[#ea4c89]/10 text-[#ea4c89] border-[#ea4c89]/30'}`}>{c.platform ?? 'dribbble'}</span>
+            {c.code && <span className="text-[11px] font-mono font-semibold text-gray-700">{c.code}</span>}
+            <span className="text-sm font-medium text-gray-900">{c.title}</span>
+            <span className="text-[11px] text-gray-400">{c.industry} · {c.kind}</span>
+            <div className="ml-auto flex gap-1.5">
+              <button className={light} onClick={() => save({ id: c.id, active: !c.active })}>{c.active ? 'Вимкнути' : 'Увімкнути'}</button>
+              <button className={`${light} text-red-400`} onClick={async () => { if (confirm('Видалити кейс?')) { await admin({ op: 'case_delete', id: c.id }); reload() } }}><Trash2 size={12} /></button>
+            </div>
           </div>
+          <p className="text-[11px] text-gray-500 mt-1">Мітка: <b>{c.label}</b> · <a href={c.url} target="_blank" rel="noreferrer" className="text-teal-600 hover:underline break-all">{c.url}</a>{(c.extra_urls?.length ?? 0) > 0 && ` · +${c.extra_urls!.length} шотів для фоллоуапів`}</p>
+          {c.fits && <p className="text-[11px] text-gray-400 mt-0.5">Коли брати: {c.fits}</p>}
+          {(c.proofs ?? []).map((p, i) => <p key={i} className="text-[11px] text-gray-600 mt-0.5">• {p}</p>)}
         </div>
       ))}
       <div className="bg-white rounded-2xl border border-dashed border-gray-200 p-3 grid sm:grid-cols-2 gap-2">
+        <select className={input} value={draft.platform} onChange={e => setDraft(d => ({ ...d, platform: e.target.value }))}>
+          <option value="dribbble">Dribbble</option><option value="behance">Behance</option>
+        </select>
+        <input className={input} placeholder="Код, напр. RE-15" value={draft.code} onChange={e => setDraft(d => ({ ...d, code: e.target.value }))} />
         <input className={input} placeholder="Назва кейса" value={draft.title} onChange={e => setDraft(d => ({ ...d, title: e.target.value }))} />
-        <input className={input} placeholder="https://dribbble.com/shots/… або живий сайт" value={draft.url} onChange={e => setDraft(d => ({ ...d, url: e.target.value }))} />
-        <input className={input} placeholder="Хто клієнт, до 6 слів" value={draft.client} onChange={e => setDraft(d => ({ ...d, client: e.target.value }))} />
-        <input className={input} placeholder="Коли доречний (напр. SaaS, B2B лендинг)" value={draft.fits} onChange={e => setDraft(d => ({ ...d, fits: e.target.value }))} />
-        <input className={input} placeholder="Рядок-доказ, напр. «1,200 sign-ups in the first month»" value={draft.proof} onChange={e => setDraft(d => ({ ...d, proof: e.target.value }))} />
+        <input className={input} placeholder="Мітка для листа, напр. Manufacturing website" value={draft.label} onChange={e => setDraft(d => ({ ...d, label: e.target.value }))} />
+        <input className={input} placeholder="Галузь" value={draft.industry} onChange={e => setDraft(d => ({ ...d, industry: e.target.value }))} />
+        <input className={input} placeholder="Тип (сайт, дашборд, застосунок…)" value={draft.kind} onChange={e => setDraft(d => ({ ...d, kind: e.target.value }))} />
+        <input className={input} placeholder="https://dribbble.com/shots/… або behance.net/gallery/…" value={draft.url} onChange={e => setDraft(d => ({ ...d, url: e.target.value }))} />
+        <input className={input} placeholder="Коли брати" value={draft.fits} onChange={e => setDraft(d => ({ ...d, fits: e.target.value }))} />
+        <input className={`${input} sm:col-span-2`} placeholder="Речення-доказ (англійською)" value={draft.proof} onChange={e => setDraft(d => ({ ...d, proof: e.target.value }))} />
         <button className={dark} disabled={!draft.title.trim() || !draft.url.trim()} onClick={async () => {
-          if (await save({ ...draft, proof: draft.proof || null, account_id: draft.account_id || null })) setDraft(empty)
+          const { proof, ...rest } = draft
+          if (await save({ ...rest, code: rest.code || null, proofs: proof ? [proof] : [] })) setDraft(empty)
         }}><Plus size={12} /> Додати кейс</button>
       </div>
     </div>

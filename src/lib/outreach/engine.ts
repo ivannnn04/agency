@@ -148,6 +148,7 @@ export async function heartbeat(acc: Account, extVersion?: string) {
   return {
     account: { id: acc.id, platform: acc.platform, handle: acc.handle, status: acc.status, pause_reason: acc.pause_reason },
     selectors: s.selectors[acc.platform] ?? {},
+    scan_minutes: Math.max(10, Number(s.scan_minutes) || 60),
   }
 }
 
@@ -739,6 +740,7 @@ export async function planFollowups(timeBudgetMs = 60_000) {
       for (let i = 0; i < 2; i++) {
         text = await writeFollowup({
           job: job ?? { title: p.job_title, brief: '' }, firstName, platform: acc.platform, usedText: used, cases,
+          stage, total: s.followup_days.length,
           problem: i ? check.problems.join('; ') : undefined,
         })
         check = validateMessage(text, { kind: 'fu', platform: acc.platform, cases, usedUrls })

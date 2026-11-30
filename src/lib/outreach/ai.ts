@@ -198,15 +198,20 @@ export async function writeFollowup(input: {
   usedText: string
   cases: CaseRow[]
   problem?: string
+  stage?: number
+  total?: number
 }): Promise<string> {
   const platform = input.platform === 'behance' ? 'behance' : 'dribbble'
+  const stage = input.stage ?? 1
+  const last = stage >= (input.total ?? 1)
   const r = await structured<{ text: string }>('followup', [BID_MODEL, FALLBACK_MODEL], {
     system:
       FOLLOWUP_RULES + `\n\nPLATFORM: ${platform}. End with:\nIvan\n${PROFILE_LINE[platform]}\n\n` +
       `CASE LIBRARY for this platform:\n\n${casesBlock(input.cases)}\n\n` + DATA_NOTE,
     user:
       `<brief>\nTitle: ${input.job.title ?? '—'}\nClient first name: ${input.firstName ?? 'unknown'}\n\n${(input.job.brief ?? '').slice(0, 4000)}\n</brief>\n\n` +
-      `<first_letter>\n${input.usedText.slice(0, 3000)}\n</first_letter>` +
+      `<our_messages_so_far>\n${input.usedText.slice(0, 5000)}\n</our_messages_so_far>\n\n` +
+      `This is follow-up ${stage} of ${input.total ?? 1}${last ? ' — the LAST one' : ''}. Follow the plan for this step.` +
       (input.problem ? `\n\nThe previous draft was rejected: ${input.problem}. Fix exactly that.` : ''),
     tool: {
       name: 'followup',

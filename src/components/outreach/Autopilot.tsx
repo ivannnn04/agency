@@ -26,7 +26,7 @@ interface CaseRow {
   details?: string | null; shots?: { url: string; title: string; types?: string; summary?: string }[] | null
 }
 type Settings = Record<string, unknown> & {
-  auto_enabled: boolean; bid_all: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; min_score_card: number; pass_limit: number
+  auto_enabled: boolean; bid_all: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; min_score_card: number; pass_limit: number; scan_minutes: number
   max_failures_24h: number; repeat_client_days: number; stop_topics: string[]; lead_magnets: string[]; identity: string
   services: string[]
   no_budget_cost: { min: number; max: number }; digest_hours: number; rate_limit_pause_hours: number
@@ -470,6 +470,7 @@ function SettingsTab({ ov, reload }: { ov: Overview; reload: () => void }) {
         <NumberField label="Мін. оцінка для автовідправки (0–100)" value={s.min_score_auto} onSave={v => put('min_score_auto', v)} />
         <NumberField label="Нижче цієї оцінки — тихо відсіяти, без картки (0–100)" value={s.min_score_card} onSave={v => put('min_score_card', v)} />
         <NumberField label="Автобідів за один прохід" value={s.pass_limit} onSave={v => put('pass_limit', v)} />
+        <NumberField label="Сканувати дошку кожні, хв (мін. 10)" value={s.scan_minutes} onSave={v => put('scan_minutes', v)} />
         <NumberField label="Невдалих відправок за добу — стоп" value={s.max_failures_24h} onSave={v => put('max_failures_24h', v)} />
         <NumberField label="Не подаватись тому ж клієнту, днів" value={s.repeat_client_days} onSave={v => put('repeat_client_days', v)} />
         <NumberField label="Зведення в Telegram кожні, год" value={s.digest_hours} onSave={v => put('digest_hours', v)} />

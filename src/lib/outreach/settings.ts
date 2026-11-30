@@ -16,13 +16,14 @@ export interface OutreachSettings {
   pass_limit: number               // automatic bids per one board pass, per account
   max_failures_24h: number
   repeat_client_days: number
-  followup_days: number[]          // FU1, FU2, FU3
+  followup_days: number[]          // FU1, FU2, … — days after the first letter (1/24 = one hour)
   followup_gap_hours: number       // not if our last message is younger
   stop_topics: string[]
   lead_magnets: string[]
   identity: string                 // what we sell and to whom
   no_budget_cost: { min: number; max: number }
   digest_hours: number
+  scan_minutes: number             // how often the extension reads the board
   rate_limit_pause_hours: number
   // DOM selectors the extension uses — editable, so a markup change on the
   // platform is fixed here without reinstalling the extension
@@ -83,8 +84,8 @@ export const DEFAULTS: OutreachSettings = {
   pass_limit: 2,
   max_failures_24h: 3,
   repeat_client_days: 3650,   // the playbook: never write to the same client twice
-  followup_days: [2],         // the playbook: one follow-up, 2 days after the first letter
-  followup_gap_hours: 40,
+  followup_days: [1 / 24, 1, 2, 3],  // follow-ups 1 h, 24 h, 48 h and 72 h after the first letter
+  followup_gap_hours: 0.5,
   stop_topics: [],
   lead_magnets: [
     'three quick fixes for how the site shows up in Google and ChatGPT',
@@ -94,6 +95,7 @@ export const DEFAULTS: OutreachSettings = {
   identity: 'Gudrix — a UX/UI design and development studio with offices in London and Tallinn. We make websites, platforms and dashboards for real estate, manufacturing and logistics; most often Webflow and CMS websites.',
   no_budget_cost: { min: 1000, max: 2000 },
   digest_hours: 6,
+  scan_minutes: 15,
   rate_limit_pause_hours: 3,
   selectors: DEFAULT_SELECTORS,
 }

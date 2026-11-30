@@ -274,9 +274,10 @@ async function runTick(force) {
         const { action } = await api('queue')
         if (action) { await doAction(cfg, action); return }
       }
-      // 2) the board: hourly with up to 12 min of random spread
+      // 2) the board: every scan_minutes from the CRM (default 15) plus a random spread
       if (force === 'scan' || t >= ((await get('nextScan')) || 0)) {
-        await set('nextScan', t + jitter(60 * MIN, 12 * MIN))
+        const every = Math.max(10, Number(cfg.scan_minutes) || 60)
+        await set('nextScan', t + jitter(every * MIN, Math.max(2, every / 5) * MIN))
         await set('lastScan', new Date().toISOString())
         await scan(cfg)
         return

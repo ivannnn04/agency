@@ -160,8 +160,12 @@ async function doAction(cfg, action) {
       if (!r.ok) throw new Error(r.error)
       await human()
       if (r.step === 'menu') {
-        r = await call(tabId, 'pickFormItem', sel)
-        if (!r.ok) throw new Error(r.error)
+        for (let attempt = 0; ; attempt++) {
+          r = await call(tabId, 'pickFormItem', sel, attempt)
+          if (r.ok) break
+          if (!r.retry) throw new Error(r.error)
+          await human(1200, 2200)
+        }
         await human(2000, 4000)
       }
       r = await call(tabId, 'fillForm', sel, p.message, p.cost_min, p.cost_max)

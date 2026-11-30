@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gudrix Outreach",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Reads the Dribbble / Behance boards for the Gudrix CRM, sends approved bids and follow-ups, reads replies.",
   "minimum_chrome_version": "120",
   "permissions": ["alarms", "storage", "scripting", "tabs"],

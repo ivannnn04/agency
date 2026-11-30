@@ -162,6 +162,32 @@
       : null)
   }
 
+  // A real mouse press. Dropdowns (Radix and alike) open on pointerdown and
+  // ignore a bare element.click(); items select on click.
+  function press(el, withClick = true) {
+    el.scrollIntoView({ block: 'center' })
+    const r = el.getBoundingClientRect()
+    const o = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 }
+    const P = window.PointerEvent || MouseEvent
+    el.dispatchEvent(new P('pointerover', { ...o, pointerType: 'mouse', isPrimary: true }))
+    el.dispatchEvent(new P('pointerdown', { ...o, buttons: 1, pointerType: 'mouse', isPrimary: true }))
+    el.dispatchEvent(new MouseEvent('mousedown', { ...o, buttons: 1 }))
+    el.focus?.()
+    el.dispatchEvent(new P('pointerup', { ...o, pointerType: 'mouse', isPrimary: true }))
+    el.dispatchEvent(new MouseEvent('mouseup', o))
+    if (withClick) el.dispatchEvent(new MouseEvent('click', o))
+  }
+
+  function respondButton(sel, card) {
+    return clickable(card, sel.card_menu_text) || (sel.card_menu ? card.querySelector(sel.card_menu) : null)
+  }
+
+  // What is on screen right now — for the error message when a step fails
+  function onScreen() {
+    return [...new Set(deepAll('button, [role="menuitem"], [role="option"], [role="button"], a, li')
+      .filter(visible).map(el => (el.innerText || '').trim().split('\n')[0]).filter(t => t && t.length < 40))].slice(0, 25).join(' | ')
+  }
+
   function openForm(sel, externalId, url, key) {
     const card = findCard(sel, externalId, url, key)
     if (!card) return { ok: false, error: 'картку джоби не знайдено на дошці (можливо, вже закрита)' }
@@ -170,18 +196,26 @@
     // Dribbble: "Respond to Brief" on the card opens a menu → "Send a message".
     // A direct item on the card is taken if the menu is already open.
     const direct = clickable(card, sel.form_open_text)
-    if (direct) { direct.click(); return { ok: true, step: 'direct' } }
-    const menu = clickable(card, sel.card_menu_text) || (sel.card_menu ? card.querySelector(sel.card_menu) : null)
+    if (direct) { press(direct); return { ok: true, step: 'direct' } }
+    const menu = respondButton(sel, card)
     if (!menu) return { ok: false, error: 'на картці немає кнопки «Respond to Brief»' }
-    menu.click()
+    press(menu, false)   // pointerdown opens the menu; a click after it would close it again
     return { ok: true, step: 'menu', clicked: (menu.innerText || '').trim().slice(0, 40) }
   }
 
-  function pickFormItem(sel) {
+  // The menu may open on pointerdown, on click or on Enter: try them in turn
+  function pickFormItem(sel, attempt = 0) {
     const item = clickable(document, sel.form_open_text)
-    if (!item) return { ok: false, error: 'у меню «Respond to Brief» немає пункту «Send a message»' }
-    item.click()
-    return { ok: true }
+    if (item) { press(item); return { ok: true } }
+    const card = document.querySelector('[data-gx-target="1"]')
+    const menu = card && respondButton(sel, card)
+    if (menu && attempt === 0) { menu.click(); return { ok: false, retry: true } }
+    if (menu && attempt === 1) {
+      menu.focus()
+      for (const type of ['keydown', 'keyup']) menu.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
+      return { ok: false, retry: true }
+    }
+    return { ok: false, error: `меню «Respond to Brief» не відкрилось або в ньому немає «Send Message». На екрані: ${onScreen()}` }
   }
 
   function formRoot(sel) {
@@ -200,7 +234,7 @@
 
   function fillForm(sel, message, min, max) {
     const f = formRoot(sel)
-    if (!f) return { ok: false, error: 'форма подачі не відкрилась' }
+    if (!f) return { ok: false, error: `форма Send Message не відкрилась. На екрані: ${onScreen()}` }
     setValue(f.ta, message)
     let minEl = deepOne(sel.form_cost_min, scope(f)) || deepOne(sel.form_cost_min)
     let maxEl = deepOne(sel.form_cost_max, scope(f)) || deepOne(sel.form_cost_max)
@@ -230,7 +264,7 @@
     if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return { ok: false, error: 'кнопка відправки неактивна (перевір поля Cost Estimate)' }
     // "Message sent" may already sit on other cards: only a NEW one counts
     window.__gxSuccessBefore = successCount(sel)
-    btn.click()
+    press(btn)
     return { ok: true }
   }
 

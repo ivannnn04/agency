@@ -554,7 +554,7 @@ export async function sweepStale() {
 }
 
 // Sends need the extension that knows Dribbble's "Respond to Brief" flow
-export const MIN_SEND_VERSION = '1.2.0'
+export const MIN_SEND_VERSION = '1.4.0'
 const older = (v: string | undefined | null, min: string) => {
   const a = String(v ?? '0').split('.').map(Number), b = min.split('.').map(Number)
   for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0)

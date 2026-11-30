@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Check, Loader2, Video, X } from 'lucide-react'
+import { Check, FolderInput, Loader2, Video, X } from 'lucide-react'
 import { PMTask } from '@/types/pm'
 
 // The board's virtual column of action items taken from the project's calls
@@ -32,6 +32,8 @@ export async function decideAction(id: string, decision: 'approve' | 'dismiss' |
   return d as { item: { id: string; status: string; task_id: string | null }; task?: PMTask }
 }
 
+interface ProjectRef { id: string; name: string }
+
 export default function ActionItemsColumn({ projectId, onTaskCreated }: {
   projectId: string
   onTaskCreated: (task: PMTask) => void
@@ -42,12 +44,18 @@ export default function ActionItemsColumn({ projectId, onTaskCreated }: {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [nonce, setNonce] = useState(0)
+  const [targets, setTargets] = useState<{ siblings: ProjectRef[]; others: ProjectRef[] }>({ siblings: [], others: [] })
+  const [notice, setNotice] = useState('')
 
   useEffect(() => {
     let alive = true
     fetch(`/api/projects/action-items?project=${projectId}`)
       .then(r => (r.ok ? r.json() : null))
-      .then(d => { if (alive) setItems(d?.items ?? []) })
+      .then(d => {
+        if (!alive) return
+        setItems(d?.items ?? [])
+        if (d?.targets) setTargets(d.targets)
+      })
       .catch(() => {})
     return () => { alive = false }
   }, [projectId, nonce])
@@ -70,11 +78,52 @@ export default function ActionItemsColumn({ projectId, onTaskCreated }: {
     setBusy(null)
   }, [titles, onTaskCreated])
 
+  async function move(item: ProposedAction, toId: string) {
+    if (!toId || toId === projectId) return
+    setBusy(item.id); setError(''); setNotice('')
+    try {
+      const res = await fetch('/api/projects/action-items', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, project_id: toId }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`)
+      setItems(prev => prev.filter(i => i.id !== item.id))
+      setNotice(`«${item.title.slice(0, 40)}» → ${d.project?.name ?? 'інший проєкт'}`)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+    setBusy(null)
+  }
+
+  async function reroute() {
+    setBusy('reroute'); setError(''); setNotice('')
+    try {
+      const res = await fetch('/api/projects/action-items', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: projectId, op: 'reroute' }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok || d.error) throw new Error(d.error ?? `HTTP ${res.status}`)
+      setNotice(d.moved ? `${d.moved} пунктів — на борди інших проєктів клієнта` : 'усі пункти стосуються цього проєкту')
+      setNonce(n => n + 1)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+    setBusy(null)
+  }
+
   async function approveAll() {
     for (const item of items) await decide(item, 'approve')
   }
 
-  if (items.length === 0) return null
+  if (items.length === 0) {
+    return notice
+      ? <div className="flex-shrink-0 w-[300px] rounded-xl bg-sky-50/70 border border-sky-100 p-3 text-[11px] text-sky-800 h-fit">Перенесено: {notice}</div>
+      : null
+  }
+  const current = targets.siblings.find(p => p.id === projectId)
 
   return (
     <div className="flex-shrink-0 w-[300px] flex flex-col rounded-xl bg-sky-50/70 border border-sky-100 p-2.5">
@@ -88,9 +137,15 @@ export default function ActionItemsColumn({ projectId, onTaskCreated }: {
           </button>
         )}
       </div>
-      <p className="text-[11px] text-gray-500 px-1 mb-3 leading-snug">
+      <p className="text-[11px] text-gray-500 px-1 mb-2 leading-snug">
         Із дзвінків (Fellow). Апрувни — і картка піде в To-Do; команда бачить лише апрувнуті.
       </p>
+      {targets.siblings.length > 1 && (
+        <button onClick={reroute} disabled={!!busy}
+          className="self-start flex items-center gap-1 text-[11px] font-medium text-sky-700 hover:text-sky-900 disabled:opacity-40 px-1 mb-3">
+          {busy === 'reroute' ? <Loader2 size={11} className="animate-spin" /> : <FolderInput size={11} />} Розкласти по проєктах клієнта ({targets.siblings.length})
+        </button>
+      )}
 
       <div className="flex flex-col gap-2">
         {items.map(item => (
@@ -112,6 +167,29 @@ export default function ActionItemsColumn({ projectId, onTaskCreated }: {
               <Video size={11} className="flex-shrink-0" />
               <span className="truncate">{item.meeting_title}{item.meeting_at ? ` · ${day(item.meeting_at)}` : ''}</span>
             </p>
+            {(targets.siblings.length + targets.others.length) > 1 && (
+              <label className="flex items-center gap-1 text-[11px] text-gray-400 mt-1 min-w-0" title="Перенести на борду іншого проєкту">
+                <FolderInput size={11} className="flex-shrink-0" />
+                <select
+                  value={projectId}
+                  disabled={!!busy}
+                  onChange={e => move(item, e.target.value)}
+                  className="min-w-0 flex-1 truncate bg-transparent text-[11px] text-gray-500 hover:text-gray-800 focus:outline-none cursor-pointer"
+                >
+                  <option value={projectId}>{current?.name ?? 'Цей проєкт'}</option>
+                  {targets.siblings.filter(p => p.id !== projectId).length > 0 && (
+                    <optgroup label="Проєкти цього клієнта">
+                      {targets.siblings.filter(p => p.id !== projectId).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </optgroup>
+                  )}
+                  {targets.others.length > 0 && (
+                    <optgroup label="Інші проєкти">
+                      {targets.others.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+            )}
             {(item.owner || item.due_date) && (
               <p className="text-[11px] text-gray-400 mt-0.5">
                 {item.owner ? `Взяв: ${item.owner}` : ''}{item.owner && item.due_date ? ' · ' : ''}{item.due_date ? `до ${day(item.due_date)}` : ''}
@@ -130,6 +208,7 @@ export default function ActionItemsColumn({ projectId, onTaskCreated }: {
           </div>
         ))}
       </div>
+      {notice && <p className="text-[11px] text-sky-800 mt-2 px-1">Перенесено: {notice}</p>}
       {error && <p className="text-[11px] text-red-600 mt-2 px-1">{error}</p>}
     </div>
   )

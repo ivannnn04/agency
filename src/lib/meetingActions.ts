@@ -29,7 +29,41 @@ export interface ActionItem {
   decided_at: string | null
 }
 
-interface Draft { title: string; details: string; owner: string; due_date: string | null }
+interface Draft { title: string; details: string; owner: string; due_date: string | null; project_id?: string }
+
+export interface ProjectRef { id: string; name: string }
+
+// Projects of the same client as this one (shared client in project_clients,
+// or the same "Client – …" name prefix), this project first. One call often
+// covers several of a client's apps.
+export async function siblingProjects(projectId: string): Promise<ProjectRef[]> {
+  const { data: all } = await supabaseAdmin.from('projects').select('id, name, status')
+  const projects = (all ?? []) as { id: string; name: string; status: string | null }[]
+  const self = projects.find(p => p.id === projectId)
+  if (!self) return []
+  const ids = new Set<string>([projectId])
+  const { data: links } = await supabaseAdmin.from('project_clients').select('project_id, client_id')
+  const mine = new Set((links ?? []).filter(l => l.project_id === projectId).map(l => l.client_id))
+  for (const l of links ?? []) if (mine.has(l.client_id)) ids.add(l.project_id as string)
+  const prefix = (n: string) => n.split(/\s+[–—-]\s+/)[0].trim().toLowerCase()
+  const myPrefix = prefix(self.name)
+  if (myPrefix && myPrefix !== self.name.trim().toLowerCase()) {
+    for (const p of projects) if (prefix(p.name) === myPrefix) ids.add(p.id)
+  }
+  return [self, ...projects.filter(p => p.id !== projectId && ids.has(p.id) && p.status !== 'inactive')]
+    .map(p => ({ id: p.id, name: p.name }))
+}
+
+// For the "move to another project" menu: this client's projects first, then the rest
+export async function moveTargets(projectId: string): Promise<{ siblings: ProjectRef[]; others: ProjectRef[] }> {
+  const siblings = await siblingProjects(projectId)
+  const { data } = await supabaseAdmin.from('projects').select('id, name, status').order('name')
+  const near = new Set(siblings.map(p => p.id))
+  return {
+    siblings,
+    others: (data ?? []).filter(p => !near.has(p.id) && p.status !== 'inactive').map(p => ({ id: p.id, name: p.name })),
+  }
+}
 
 const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const isDate = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
@@ -61,21 +95,41 @@ Leave out: things the client has to do themselves, small talk, ideas that were d
 
 Write titles and details in the language of the tasks already on the board; when the board is empty, use the language the call was held in. Transcripts are automatic, so read obvious recognition errors by meaning. Do not invent work that was not discussed.`
 
-async function draftWithAI(o: { title: string; date: string; recap: string; transcript: string; boardTasks: string[]; already: string[] }): Promise<Draft[]> {
+const MULTI = `
+
+This client has several projects (apps) with Gudrix, and one call often covers more than one of them. For every item set "project" to the key of the project the work belongs to, judging by what was discussed and by each project's existing tasks. When it is unclear, use the key of the project the call was filed under (P1).`
+
+async function draftWithAI(o: {
+  title: string; date: string; recap: string; transcript: string
+  projects: (ProjectRef & { boardTasks: string[]; already: string[] })[]
+}): Promise<Draft[]> {
   const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
+  const multi = o.projects.length > 1
+  const keyOf = (i: number) => `P${i + 1}`
+  const projectBlock = (p: (typeof o.projects)[number], i: number) => [
+    multi ? `## Project ${keyOf(i)}: ${p.name}${i === 0 ? ' (the call was filed under this one)' : ''}` : '',
+    `### Tasks already on the board\n${p.boardTasks.length ? p.boardTasks.slice(0, 80).map(t => `- ${t}`).join('\n') : '(none)'}`,
+    p.already.length ? `### Action items already taken from calls (do not repeat)\n${p.already.slice(0, 80).map(t => `- ${t}`).join('\n')}` : '',
+  ].filter(Boolean).join('\n')
   const material = [
     `# Call: ${o.title} (${o.date || 'date unknown'})`,
     o.recap ? `## Notes\n${o.recap.slice(0, 20_000)}` : '',
     o.transcript ? `## Transcript\n${o.transcript.slice(0, 150_000)}` : '',
-    `## Tasks already on the board\n${o.boardTasks.length ? o.boardTasks.map(t => `- ${t}`).join('\n') : '(none)'}`,
-    o.already.length ? `## Action items already taken from this project's calls (do not repeat)\n${o.already.map(t => `- ${t}`).join('\n')}` : '',
+    ...o.projects.map(projectBlock),
   ].filter(Boolean).join('\n\n')
+  const itemProps: Record<string, unknown> = {
+    title: { type: 'string' },
+    details: { type: 'string' },
+    owner: { type: 'string' },
+    due_date: { type: ['string', 'null'] },
+  }
+  if (multi) itemProps.project = { type: 'string', enum: o.projects.map((_, i) => keyOf(i)) }
 
   const msg = await anthropic.messages
     .stream({
       model: MODEL,
       max_tokens: 8000,
-      system: EXTRACTOR,
+      system: EXTRACTOR + (multi ? MULTI : ''),
       tools: [{
         name: 'action_items',
         description: 'Report the action items for the Gudrix team from this call.',
@@ -86,13 +140,8 @@ async function draftWithAI(o: { title: string; date: string; recap: string; tran
               type: 'array',
               items: {
                 type: 'object',
-                properties: {
-                  title: { type: 'string' },
-                  details: { type: 'string' },
-                  owner: { type: 'string' },
-                  due_date: { type: ['string', 'null'] },
-                },
-                required: ['title', 'details', 'owner', 'due_date'],
+                properties: itemProps,
+                required: ['title', 'details', 'owner', 'due_date', ...(multi ? ['project'] : [])],
               },
             },
           },
@@ -111,6 +160,7 @@ async function draftWithAI(o: { title: string; date: string; recap: string; tran
       details: String(x?.details ?? '').trim().slice(0, 2000),
       owner: String(x?.owner ?? '').trim().slice(0, 60),
       due_date: isDate(x?.due_date) ? x.due_date : null,
+      project_id: o.projects[Math.max(0, o.projects.findIndex((_, i) => keyOf(i) === x?.project))]?.id,
     }))
     .filter(x => x.title.length >= 4)
     .slice(0, 20)
@@ -128,39 +178,48 @@ export async function extractMeetingActions(meetingId: string, opts: { force?: b
   if (!recap && !transcript) return { created: 0, skipped: 'Fellow ще не надіслав нотатки цього дзвінка' }
   if (m.actions_extracted_at && !opts.force) return { created: 0, skipped: 'вже опрацьовано' }
 
+  // The call's project first, then the client's other projects
+  const siblings = await siblingProjects(m.project_id)
+  const projects = siblings.length ? siblings : [{ id: m.project_id, name: '' }]
+  const ids = projects.map(p => p.id)
   const [{ data: existing, error: exErr }, { data: tasks }] = await Promise.all([
-    // Everything already taken from this project's calls: the same piece of
+    // Everything already taken from these projects' calls: the same piece of
     // work mentioned on two calls is proposed once
-    supabaseAdmin.from('meeting_action_items').select('title').eq('project_id', m.project_id),
-    supabaseAdmin.from('pm_tasks').select('title').eq('finance_project_id', m.project_id),
+    supabaseAdmin.from('meeting_action_items').select('title, project_id').in('project_id', ids),
+    supabaseAdmin.from('pm_tasks').select('title, finance_project_id').in('finance_project_id', ids),
   ])
   if (exErr) throw new Error(hint(exErr.message))
-  const already = (existing ?? []).map(e => String(e.title))
-  const boardTasks = (tasks ?? []).map(t => String(t.title))
+  const ctx = projects.map(p => ({
+    ...p,
+    already: (existing ?? []).filter(e => e.project_id === p.id).map(e => String(e.title)),
+    boardTasks: (tasks ?? []).filter(t => t.finance_project_id === p.id).map(t => String(t.title)),
+  }))
 
   let drafts: Draft[]
   let source: 'ai' | 'recap' = 'recap'
   if (process.env.ANTHROPIC_API_KEY) {
-    drafts = await draftWithAI({ title: m.title ?? 'Зустріч', date: (m.started_at ?? '').slice(0, 10), recap, transcript, boardTasks, already })
+    drafts = await draftWithAI({ title: m.title ?? 'Зустріч', date: (m.started_at ?? '').slice(0, 10), recap, transcript, projects: ctx })
     source = 'ai'
   } else {
     drafts = actionsFromRecap(recap)
   }
 
-  // Never propose the same thing twice, nor what is already on the board
-  const taken = new Set([...already, ...boardTasks].map(norm))
+  // Never propose the same thing twice, nor what is already on that board
+  const taken = new Map(ctx.map(p => [p.id, new Set([...p.already, ...p.boardTasks].map(norm))]))
   const fresh: Draft[] = []
   for (const d of drafts) {
+    const pid = d.project_id && taken.has(d.project_id) ? d.project_id : m.project_id
     const key = norm(d.title)
-    if (!key || taken.has(key)) continue
-    taken.add(key)
-    fresh.push(d)
+    const seen = taken.get(pid) ?? new Set<string>()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    fresh.push({ ...d, project_id: pid })
   }
 
   if (fresh.length > 0) {
     const { error: insErr } = await supabaseAdmin.from('meeting_action_items').insert(fresh.map(d => ({
       meeting_id: m.id,
-      project_id: m.project_id,
+      project_id: d.project_id,
       title: d.title,
       details: d.details || null,
       owner: d.owner || null,
@@ -216,6 +275,62 @@ export async function listActions(projectId: string, onlyProposed = false): Prom
     meeting_title: String(byId.get(i.meeting_id)?.title ?? 'Зустріч'),
     meeting_at: (byId.get(i.meeting_id)?.started_at as string | null) ?? null,
   }))
+}
+
+// Already proposed items of this board → spread over the client's projects
+export async function rerouteActions(projectId: string): Promise<{ moved: number; error?: string }> {
+  if (!process.env.ANTHROPIC_API_KEY) return { moved: 0, error: 'Немає ANTHROPIC_API_KEY' }
+  const projects = await siblingProjects(projectId)
+  if (projects.length < 2) return { moved: 0, error: 'У цього клієнта лише один проєкт' }
+  const { data: items } = await supabaseAdmin.from('meeting_action_items')
+    .select('id, title, details').eq('project_id', projectId).eq('status', 'proposed')
+  if (!items?.length) return { moved: 0 }
+  const { data: tasks } = await supabaseAdmin.from('pm_tasks').select('title, finance_project_id').in('finance_project_id', projects.map(p => p.id))
+  const keyOf = (i: number) => `P${i + 1}`
+  const material = projects.map((p, i) =>
+    `## ${keyOf(i)}: ${p.name}\n${(tasks ?? []).filter(t => t.finance_project_id === p.id).slice(0, 60).map(t => `- ${t.title}`).join('\n') || '(no tasks yet)'}`,
+  ).join('\n\n') + '\n\n# Items\n' + items.map((it, i) => `${i + 1}. ${it.title}${it.details ? ` — ${it.details}` : ''}`).join('\n')
+
+  const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
+  const msg = await anthropic.messages.stream({
+    model: MODEL,
+    max_tokens: 4000,
+    system: 'Action items from client calls of a design and development agency are listed below, together with the client\'s projects and their existing tasks. For each item, say which project it belongs to. When unsure, keep it in P1.',
+    tools: [{
+      name: 'routing',
+      description: 'The project of every item, in order.',
+      input_schema: {
+        type: 'object',
+        properties: { projects: { type: 'array', items: { type: 'string', enum: projects.map((_, i) => keyOf(i)) } } },
+        required: ['projects'],
+      },
+    }],
+    tool_choice: { type: 'tool', name: 'routing' },
+    messages: [{ role: 'user', content: `<material>\n${material}\n</material>` }],
+  }).finalMessage()
+  const tu = msg.content.find(b => b.type === 'tool_use')
+  const keys = ((tu && tu.type === 'tool_use' ? (tu.input as { projects?: unknown }).projects : []) ?? []) as string[]
+  let moved = 0
+  for (let i = 0; i < items.length; i++) {
+    const idx = projects.findIndex((_, j) => keyOf(j) === keys[i])
+    if (idx > 0) {
+      await supabaseAdmin.from('meeting_action_items').update({ project_id: projects[idx].id }).eq('id', items[i].id)
+      moved++
+    }
+  }
+  return { moved }
+}
+
+// A proposed item belongs to another project's board
+export async function moveAction(id: string, projectId: string): Promise<{ ok: true; project: ProjectRef } | { error: string; status: number }> {
+  const { data: item, error } = await supabaseAdmin.from('meeting_action_items').select('id, status').eq('id', id).maybeSingle()
+  if (error) return { error: hint(error.message), status: 400 }
+  if (!item) return { error: 'Action item не знайдено', status: 404 }
+  if (item.status !== 'proposed') return { error: 'Переносити можна лише ще не апрувнуті пункти', status: 409 }
+  const { data: project } = await supabaseAdmin.from('projects').select('id, name').eq('id', projectId).maybeSingle()
+  if (!project) return { error: 'Проєкт не знайдено', status: 404 }
+  await supabaseAdmin.from('meeting_action_items').update({ project_id: projectId }).eq('id', id)
+  return { ok: true, project: project as ProjectRef }
 }
 
 // Approve → a real task in To-Do. Dismiss → gone from the list. Restore →

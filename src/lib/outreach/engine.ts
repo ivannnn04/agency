@@ -100,6 +100,7 @@ export async function pairAccount(code: string, extVersion?: string) {
     token_hash: hashToken(token), pair_code: null, pair_code_expires: null,
     last_seen_at: now(), ext_version: extVersion ?? null,
   }).eq('id', acc.id)
+  await setMarker(`paired_${acc.id}`, now())
   await logEvent('paired', 'Розширення підключено', { account: acc.id })
   await notify(`🔌 Розширення підключено: ${accLabel(acc as Account)}`)
   return { token, account: acc as Account }
@@ -805,7 +806,12 @@ export async function watchdog() {
       }
       continue
     }
-    const scanned = acc.last_scan_at ? new Date(acc.last_scan_at).getTime() : 0
+    // A freshly paired extension has not read the board yet — count from the pairing
+    const paired = await getMarker(`paired_${acc.id}`)
+    const scanned = Math.max(
+      acc.last_scan_at ? new Date(acc.last_scan_at).getTime() : 0,
+      paired ? new Date(paired).getTime() : 0,
+    )
     if (acc.status === 'active' && Date.now() - scanned > 90 * 60_000) {
       const slot = String(Math.floor(Date.now() / (3 * 3600_000)))
       if ((await getMarker(`noscan_${acc.id}`)) !== slot) {

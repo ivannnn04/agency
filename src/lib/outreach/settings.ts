@@ -41,12 +41,13 @@ export const DEFAULT_SELECTORS: OutreachSettings['selectors'] = {
     credits_text: 'credits remaining',
     card_menu: 'button[aria-haspopup], [class*="actions"] button',
     // the flow: "Respond to Brief" → "Send a message" → message + Cost Estimate → "Send message"
-    card_menu_text: 'Respond to (the )?brief',
-    form_open_text: 'Send a message',
+    card_menu_text: 'Respond to (the )?brief[\\s\\S]*',
+    // the menu item reads "Send Message" with a line under it ("Introduce yourself…")
+    form_open_text: 'Send (a )?message([\\s\\S]*)',
     form_message: 'textarea',
     form_cost_min: 'input[name*="min" i], input[placeholder*="min" i], input[aria-label*="min" i]',
     form_cost_max: 'input[name*="max" i], input[placeholder*="max" i], input[aria-label*="max" i]',
-    form_submit_text: 'Send message',
+    form_submit_text: 'Send (a )?message',
     success_text: 'Intro message sent',
     success_re: 'intro message sent|message sent|message has been sent|message was sent',
     inbox_url: 'https://dribbble.com/messages',

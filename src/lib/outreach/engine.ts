@@ -432,7 +432,7 @@ async function repeatClient(job: Job, s: OutreachSettings) {
 
 async function queueBid(job: Job, acc: Account, via: 'auto' | 'telegram' | 'crm' | 'test') {
   const s = await getSettings()
-  const range = costRange(job.budget_usd, s.no_budget_cost, job.budget_text, s.budget_floor_usd)
+  const range = costRange(job.budget_usd, s.no_budget_cost, job.budget_text)
   // one live bid action per job
   await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled' })
     .eq('job_id', job.id).eq('kind', 'bid').in('status', ['pending', 'draft'])
@@ -595,8 +595,10 @@ export async function takeAction(acc: Account, extVersion?: string) {
         return null
       }
     }
-    // the extension finds the card by the brief text (cards have no stable id)
-    a.payload = { ...(a.payload as Record<string, unknown>), brief_key: key }
+    // the extension finds the card by the brief text (cards have no stable id);
+    // the price is recomputed from the client's budget at send time
+    const range = costRange(job?.budget_usd ?? null, (await getSettings()).no_budget_cost, job?.budget_text)
+    a.payload = { ...(a.payload as Record<string, unknown>), brief_key: key, cost_min: range.min, cost_max: range.max }
   }
   const { data: took } = await supabaseAdmin.from('outreach_actions')
     .update({ status: 'taken', taken_at: now(), attempts: (a.attempts ?? 0) + 1 })

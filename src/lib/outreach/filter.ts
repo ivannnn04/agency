@@ -105,6 +105,14 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
   return { pass: true }
 }
 
+// The same brief seen again with a new card id (the board has no stable ids):
+// letters only, so "posted 5 min ago" or a counter never changes it. The
+// extension computes the same key to find the card on the board.
+export function briefKey(text: string | null | undefined) {
+  return String(text ?? '').toLowerCase().replace(/[^a-z]+/g, '').slice(0, 300)
+}
+export const JUNK_TITLE = /^(verifications?|verified|new|featured|client|budget|posted.*|\$.*)$/i
+
 // --- Scam memory: ≥60% overlap of significant words with a job marked scam ---
 
 const STOP = new Set(('a an the and or for to of in on with at by from is are be we you our your this that it as i me my ' +

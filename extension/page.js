@@ -82,6 +82,13 @@
     return 'h' + (h >>> 0).toString(36)
   }
 
+  // Letters only: survives "posted 5 min ago" → "1 h ago", counters, spacing.
+  // The server computes the same key from the stored brief (filter.ts briefKey).
+  function briefKey(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z]+/g, '').slice(0, 300)
+  }
+  const JUNK_TITLE = /^(verifications?|verified|new|featured|client|budget|posted.*|\$.*)$/i
+
   function between(text, start, end) {
     if (!start) return text
     const a = text.indexOf(start)
@@ -104,12 +111,15 @@
       const link = sel.card_link ? card.querySelector(sel.card_link) : null
       const url = link ? absUrl(link.getAttribute('href')) : null
       const idFromUrl = url && /(\d{3,})/.exec(url)?.[1]
-      const external_id = card.dataset.id || card.dataset.briefId || card.getAttribute('data-project-brief-id') || idFromUrl || hash(text.slice(0, 400))
       const brief = between(text, sel.brief_start, sel.brief_end)
+      const key = briefKey(brief)
+      const external_id = card.dataset.id || card.dataset.briefId || card.getAttribute('data-project-brief-id') || idFromUrl ||
+        (key.length >= 40 ? hash(key) : hash(text.slice(0, 400)))
       const budgetEl = sel.budget ? card.querySelector(sel.budget) : null
       const budget_text = (budgetEl?.innerText || /(?:[$€£]\s?[\d,.]+k?(?:\s*[-–]\s*[$€£]?\s?[\d,.]+k?)?|under\s+[$€£][\d,.]+k?)/i.exec(text)?.[0] || '').trim() || null
       const nameEl = sel.client_name ? card.querySelector(sel.client_name) : null
-      const titleEl = card.querySelector('h2, h3, h4, [class*="title"]')
+      const titleEl = [...card.querySelectorAll('h2, h3, h4, [class*="title"]')]
+        .find(el => { const t = (el.innerText || '').trim(); return t.length > 3 && !JUNK_TITLE.test(t) })
       return {
         external_id: String(external_id),
         url: url && /^https:\/\/(www\.)?dribbble\.com\//.test(url) ? url : null,
@@ -135,18 +145,21 @@
   }
 
   // ---- the proposal form on the board -----------------------------------
-  function findCard(sel, externalId, url) {
+  function findCard(sel, externalId, url, key) {
     const cards = [...document.querySelectorAll(sel.card)]
+    const want = briefKey(key).slice(0, 120)
     return cards.find(c =>
       c.dataset.id === externalId || c.dataset.briefId === externalId ||
       c.getAttribute('data-project-brief-id') === externalId ||
       (url && [...c.querySelectorAll('a[href]')].some(a => absUrl(a.getAttribute('href')) === url)) ||
       (externalId.startsWith('h') && hash((c.innerText || '').slice(0, 400)) === externalId),
-    )
+    ) || (want.length >= 40
+      ? cards.find(c => briefKey(between(c.innerText || '', sel.brief_start, sel.brief_end)).startsWith(want))
+      : null)
   }
 
-  function openForm(sel, externalId, url) {
-    const card = findCard(sel, externalId, url)
+  function openForm(sel, externalId, url, key) {
+    const card = findCard(sel, externalId, url, key)
     if (!card) return { ok: false, error: 'картку джоби не знайдено на дошці (можливо, вже закрита)' }
     card.scrollIntoView({ block: 'center' })
     card.setAttribute('data-gx-target', '1')

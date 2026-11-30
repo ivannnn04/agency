@@ -2,7 +2,7 @@ import crypto from 'crypto'
 import supabaseAdmin from '@/lib/supabaseAdmin'
 import { sendPushTo } from '@/lib/pushServer'
 import { getSettings, getMarker, setMarker, type OutreachSettings } from './settings'
-import { ruleFilter, scamMatch, parseBudgetUsd, costRange, SERVICES } from './filter'
+import { ruleFilter, scamMatch, parseBudgetUsd, costRange, SERVICES, briefKey, JUNK_TITLE } from './filter'
 import { scoreJob, writeBid, writeFollowup, AiError, type CaseRow } from './ai'
 import { validateMessage, firstNameOf } from './validate'
 import { notify, esc, type Buttons } from './telegram'
@@ -175,7 +175,7 @@ export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number |
       platform: acc.platform,
       external_id: String(j.external_id).slice(0, 120),
       url: platformUrl(acc.platform, j.url) ? j.url!.slice(0, 500) : null,
-      title: j.title?.slice(0, 300) ?? null,
+      title: j.title && !JUNK_TITLE.test(j.title.trim()) ? j.title.slice(0, 300) : null,
       brief: j.brief?.slice(0, 12000) ?? null,
       budget_text: j.budget_text?.slice(0, 120) ?? null,
       budget_usd: parseBudgetUsd(j.budget_text),
@@ -183,6 +183,19 @@ export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number |
       account_id: acc.id,
       raw: j.raw ?? null,
     }))
+  // The board has no stable ids: drop briefs already known under another id
+  if (rows.length > 0) {
+    const { data: known } = await supabaseAdmin.from('outreach_jobs').select('brief')
+      .eq('platform', acc.platform).gte('created_at', new Date(Date.now() - 60 * 86400_000).toISOString())
+      .order('created_at', { ascending: false }).limit(2000)
+    const seen = new Set((known ?? []).map(k => briefKey(k.brief).slice(0, 160)).filter(k => k.length >= 40))
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const k = briefKey(rows[i].brief).slice(0, 160)
+      if (k.length < 40) continue
+      if (seen.has(k)) rows.splice(i, 1)
+      else seen.add(k)
+    }
+  }
   let fresh = 0
   if (rows.length > 0) {
     // Seen before (by this or another account) → ignored; one job, one bid
@@ -552,6 +565,23 @@ export async function takeAction(acc: Account) {
   if (!rows?.length) ({ data: rows } = await pending(['detail']))
   const a = rows?.[0]
   if (!a) return null
+  if (a.kind === 'bid' && a.job_id) {
+    const job = await getJob(a.job_id)
+    const key = briefKey(job?.brief)
+    // One brief, one bid: the same brief may sit in the base twice under two card ids
+    if (job && key.length >= 40) {
+      const { data: sent } = await supabaseAdmin.from('outreach_jobs').select('id, brief')
+        .eq('platform', job.platform).eq('status', 'sent').neq('id', job.id)
+        .gte('updated_at', new Date(Date.now() - 60 * 86400_000).toISOString()).limit(500)
+      if ((sent ?? []).some(x => briefKey(x.brief).slice(0, 160) === key.slice(0, 160))) {
+        await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled', error: 'дубль: на цей бриф бід уже надіслано' }).eq('id', a.id)
+        await setJob(job.id, { status: 'skipped', reject_reason: 'дубль уже надісланого брифу' })
+        return null
+      }
+    }
+    // the extension finds the card by the brief text (cards have no stable id)
+    a.payload = { ...(a.payload as Record<string, unknown>), brief_key: key }
+  }
   const { data: took } = await supabaseAdmin.from('outreach_actions')
     .update({ status: 'taken', taken_at: now(), attempts: (a.attempts ?? 0) + 1 })
     .eq('id', a.id).eq('status', 'pending').select('id')

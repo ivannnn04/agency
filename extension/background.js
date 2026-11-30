@@ -156,7 +156,7 @@ async function doAction(cfg, action) {
     if (action.kind === 'bid') {
       const tabId = await go(sel.board_url)
       await checkStop(tabId, sel)
-      let r = await call(tabId, 'openForm', sel, String(p.external_id), p.url || null)
+      let r = await call(tabId, 'openForm', sel, String(p.external_id), p.url || null, p.brief_key || '')
       if (!r.ok) throw new Error(r.error)
       await human()
       if (r.step === 'menu') {

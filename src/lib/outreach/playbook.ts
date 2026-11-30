@@ -59,6 +59,8 @@ CASE CHOICE
 2. If the client needs development, a Webflow / CMS case goes first: RE-07, RE-08, RE-11, RE-12, FT-03, AI-03, AI-04, HM-03, HM-04, HM-06.
 3. If the site has to bring in leads, use AI-04 Croudy with the +60% figure.
 4. No close case: write the letter without any link, with a hook of type A or D and the question, and set no_close_case = true.
+5. Every case lists its shots with what each one shows and its tags. Link the ONE shot of the chosen case whose content matches the brief best: the logo or identity shot for a brand brief, the mobile shot for an app brief, the dashboard shot for a platform brief, the website shot for a site brief. The main link is the default when no shot fits better. Never two shots of the same case.
+6. Use the "about the case" notes and "shows" descriptions only to choose and to describe what we did; never quote numbers from the mockups (prices, percentages, counts) as results.
 
 HOOK BANK (rewrite to the brief's words)
 A. A question about the task:

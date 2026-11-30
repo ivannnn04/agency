@@ -210,7 +210,7 @@ export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number |
 // use Behance and Dribbble cases
 async function casesFor(accountId: string | null, platform: string): Promise<CaseRow[]> {
   let q = supabaseAdmin.from('outreach_cases')
-    .select('id, code, platform, title, label, industry, kind, fits, url, extra_urls, proofs').eq('active', true)
+    .select('id, code, platform, title, label, industry, kind, fits, url, extra_urls, proofs, details, shots').eq('active', true)
   q = accountId ? q.or(`account_id.is.null,account_id.eq.${accountId}`) : q.is('account_id', null)
   if (platform !== 'behance') q = q.eq('platform', 'dribbble')
   const { data } = await q.order('code').limit(80)

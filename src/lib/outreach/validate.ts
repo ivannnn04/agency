@@ -4,7 +4,7 @@
 
 import { PROFILE_LINE, PROFILE_URL } from './playbook'
 
-export interface CaseRef { code?: string | null; url: string; extra_urls?: string[] | null; platform?: string | null }
+export interface CaseRef { code?: string | null; url: string; extra_urls?: string[] | null; platform?: string | null; shots?: { url: string }[] | null }
 
 const URL_RE = /https?:\/\/[^\s)>\]]+/gi
 const EMOJI_RE = /\p{Extended_Pictographic}/gu
@@ -17,12 +17,21 @@ export const words = (text: string) =>
   text.replace(URL_RE, ' ').split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).length
 
 const norm = (u: string) => u.replace(/[.,;:!?]+$/, '').replace(/\/+$/, '').replace(/^https?:\/\/(www\.)?/i, '').toLowerCase()
+// A shot or a Behance project is the same link with or without its title slug
+const linkKey = (u: string) => {
+  const n = norm(u)
+  const d = /^dribbble\.com\/shots\/(\d+)/.exec(n)
+  if (d) return `dribbble:${d[1]}`
+  const b = /^behance\.net\/gallery\/(\d+)/.exec(n)
+  if (b) return `behance:${b[1]}`
+  return n
+}
 
 // Links a letter on this platform may use: Dribbble — only Dribbble cases;
 // Behance — Behance and Dribbble cases
 export function allowedCaseUrls(cases: CaseRef[], platform: string) {
   const ok = cases.filter(c => platform === 'behance' || (c.platform ?? 'dribbble') === 'dribbble')
-  return new Map(ok.flatMap(c => [c.url, ...(c.extra_urls ?? [])].map(u => [norm(u), c.code ?? ''] as const)))
+  return new Map(ok.flatMap(c => [c.url, ...(c.extra_urls ?? []), ...(c.shots ?? []).map(x => x.url)].map(u => [linkKey(u), c.code ?? ''] as const)))
 }
 
 export function validateMessage(text: string, opts: {
@@ -70,8 +79,8 @@ export function validateMessage(text: string, opts: {
   const links = [...t.matchAll(URL_RE)].map(m => m[0])
   const caseLinks: string[] = []
   for (const l of links) {
-    const k = norm(l)
-    if (k === profile) continue
+    if (norm(l) === profile) continue
+    const k = linkKey(l)
     if (!allowed.has(k)) problems.push(`посилання не з бібліотеки кейсів цієї платформи: ${l}`)
     else caseLinks.push(k)
   }
@@ -79,7 +88,7 @@ export function validateMessage(text: string, opts: {
   if (opts.kind === 'bid' && caseLinks.length > 2) problems.push('більше двох кейсів')
   if (opts.kind === 'bid' && codes.length < caseLinks.length) problems.push('два шоти одного кейсу')
   if (opts.kind === 'fu' && caseLinks.length > 1) problems.push('у фоллоуапі максимум один кейс')
-  const used = new Set((opts.usedUrls ?? []).map(norm))
+  const used = new Set((opts.usedUrls ?? []).map(linkKey))
   for (const k of caseLinks) if (used.has(k)) problems.push('кейс уже був у першому листі')
 
   // Contacts and other platforms

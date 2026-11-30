@@ -130,6 +130,8 @@ export interface CaseRow {
   url: string
   extra_urls: string[] | null
   proofs: string[] | null
+  details?: string | null
+  shots?: { url: string; title: string; types?: string; summary?: string; shows?: string; tags?: string }[] | null
 }
 
 function casesBlock(cases: CaseRow[]) {
@@ -137,8 +139,11 @@ function casesBlock(cases: CaseRow[]) {
     `${c.code ?? c.id} · ${c.title} · industry: ${c.industry ?? '—'} · type: ${c.kind ?? '—'} · when: ${c.fits ?? '—'}`,
     `  label: ${c.label ?? c.title}`,
     `  main link: ${c.url}`,
-    ...(c.extra_urls?.length ? [`  extra shots (follow-ups only): ${c.extra_urls.join(' , ')}`] : []),
+    ...(c.details ? [`  about the case (Ukrainian notes): ${c.details}`] : []),
     ...(c.proofs ?? []).map(p => `  proof: ${p}`),
+    ...(c.shots?.length
+      ? c.shots.map(sh => `  shot: ${sh.url} · "${sh.title}" · ${sh.types ?? ''} · ${sh.summary ?? ''}${sh.shows ? ` · shows: ${sh.shows}` : ''}${sh.tags ? ` · tags: ${sh.tags}` : ''}`)
+      : c.extra_urls?.length ? [`  extra shots: ${c.extra_urls.join(' , ')}`] : []),
   ].join('\n')).join('\n\n')
 }
 

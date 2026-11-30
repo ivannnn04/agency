@@ -23,6 +23,7 @@ interface Job {
 interface CaseRow {
   id: string; account_id: string | null; platform: string | null; code: string | null; label: string | null; industry: string | null
   kind: string | null; title: string; fits: string | null; url: string; extra_urls: string[] | null; proofs: string[] | null; active: boolean
+  details?: string | null; shots?: { url: string; title: string; types?: string; summary?: string }[] | null
 }
 type Settings = Record<string, unknown> & {
   auto_enabled: boolean; bid_all: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; pass_limit: number
@@ -401,6 +402,18 @@ function Cases({ ov, reload }: { ov: Overview; reload: () => void }) {
           <p className="text-[11px] text-gray-500 mt-1">Мітка: <b>{c.label}</b> · <a href={c.url} target="_blank" rel="noreferrer" className="text-teal-600 hover:underline break-all">{c.url}</a>{(c.extra_urls?.length ?? 0) > 0 && ` · +${c.extra_urls!.length} шотів для фоллоуапів`}</p>
           {c.fits && <p className="text-[11px] text-gray-400 mt-0.5">Коли брати: {c.fits}</p>}
           {(c.proofs ?? []).map((p, i) => <p key={i} className="text-[11px] text-gray-600 mt-0.5">• {p}</p>)}
+          {(c.details || (c.shots?.length ?? 0) > 0) && (
+            <details className="mt-1.5">
+              <summary className="text-[11px] text-gray-400 cursor-pointer">Аудит: що робили і {c.shots?.length ?? 0} шотів</summary>
+              {c.details && <p className="text-[11px] text-gray-600 mt-1">{c.details}</p>}
+              {(c.shots ?? []).map(sh => (
+                <p key={sh.url} className="text-[11px] text-gray-600 mt-1">
+                  <a href={sh.url} target="_blank" rel="noreferrer" className="text-teal-600 hover:underline">{sh.title}</a>
+                  {sh.types ? ` · ${sh.types}` : ''}{sh.summary ? ` — ${sh.summary}` : ''}
+                </p>
+              ))}
+            </details>
+          )}
         </div>
       ))}
       <div className="bg-white rounded-2xl border border-dashed border-gray-200 p-3 grid sm:grid-cols-2 gap-2">

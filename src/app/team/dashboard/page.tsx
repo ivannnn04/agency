@@ -4,7 +4,8 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase, getAuthedUser, signOutHere } from '@/lib/supabase'
 import { TeamMember } from '@/types'
-import { LogOut, FolderKanban, Flag, Calendar, BarChart2, Plus, CheckSquare, MessageSquare, Gauge, Play, Square } from 'lucide-react'
+import { LogOut, FolderKanban, Flag, Calendar, BarChart2, Plus, CheckSquare, MessageSquare, Gauge, Play, Square, Compass } from 'lucide-react'
+import { sFetch } from '@/lib/strategy/client'
 import WorkloadView from '@/components/WorkloadView'
 import ActiveTimerChip from '@/components/ActiveTimerChip'
 import { GeneralChatInfo } from '@/components/GeneralChat'
@@ -44,6 +45,11 @@ const PRIORITY_COLOR: Record<string, string> = {
 export default function TeamDashboardPage() {
   const router = useRouter()
   const [member, setMember] = useState<TeamMember | null>(null)
+  // «Стратегія» shows only for the people the admin let in
+  const [strategy, setStrategy] = useState<{ unread: number } | null>(null)
+  useEffect(() => {
+    sFetch<{ unreadChat: number }>('me').then(d => setStrategy({ unread: d.unreadChat })).catch(() => setStrategy(null))
+  }, [])
   const [projects, setProjects] = useState<ProjectCard[]>([])
   const [myTasks, setMyTasks] = useState<MyTask[]>([])
   const [generalChats, setGeneralChats] = useState<GeneralChatInfo[]>([])
@@ -306,7 +312,7 @@ export default function TeamDashboardPage() {
 
   // ClickUp-style navigation: icon rail on the left (desktop),
   // bottom tab bar on mobile.
-  const navItems: { key: 'projects' | 'tasks' | 'chats' | 'workload' | 'reports'; label: string; icon: typeof FolderKanban; count?: number }[] = [
+  const navItems: { key: 'projects' | 'tasks' | 'chats' | 'workload' | 'reports' | 'strategy'; label: string; icon: typeof FolderKanban; count?: number }[] = [
     { key: 'projects', label: 'Проєкти', icon: FolderKanban },
     { key: 'tasks',    label: 'Задачі',  icon: CheckSquare },
     { key: 'chats',    label: 'Чати',    icon: MessageSquare, count: chatsUnreadCount },
@@ -315,10 +321,12 @@ export default function TeamDashboardPage() {
       ? [{ key: 'workload' as const, label: 'Люди', icon: Gauge }]
       : []),
     { key: 'reports',  label: 'Звіт',    icon: BarChart2 },
+    ...(strategy ? [{ key: 'strategy' as const, label: 'Стратегія', icon: Compass, count: strategy.unread }] : []),
   ]
 
-  function onNav(key: 'projects' | 'tasks' | 'chats' | 'workload' | 'reports') {
+  function onNav(key: 'projects' | 'tasks' | 'chats' | 'workload' | 'reports' | 'strategy') {
     if (key === 'reports') { router.push('/team/reports'); return }
+    if (key === 'strategy') { router.push('/team/strategy'); return }
     setTab(key)
   }
 

@@ -9,7 +9,7 @@ import { Account, Project } from '@/types'
 import {
   Plus, Trash2, RefreshCw, TrendingUp, FolderKanban,
   ArrowLeftRight, BarChart2, FileText, Users, CheckSquare, CalendarClock,
-  DollarSign, Circle, Pencil, Hash, ChevronDown, ChevronRight, MessageSquare, Gauge, Clapperboard, UserRound, UsersRound, Send, Headset, Contact, ReceiptText,
+  DollarSign, Circle, Pencil, Hash, ChevronDown, ChevronRight, MessageSquare, Gauge, Clapperboard, UserRound, UsersRound, Send, Headset, Contact, ReceiptText, Compass,
 } from 'lucide-react'
 import GeneralChat, { GeneralChatInfo } from '@/components/GeneralChat'
 import { getAdminProfile, AdminProfile } from '@/lib/adminProfile'
@@ -229,8 +229,9 @@ export default function Sidebar() {
   const onSales = pathname.startsWith('/sales-ai')
   const onClients = pathname.startsWith('/clients')
   const onTeam = pathname.startsWith('/team-admin')
+  const onStrategy = pathname.startsWith('/strategy')
   // Pages with their own full-width layout show only the icon rail
-  const railOnly = onDaily || onChats || onProfile || onRecord || onDocs || onOutreach || onOverview || onLeads || onSales || onClients
+  const railOnly = onDaily || onChats || onProfile || onRecord || onDocs || onOutreach || onOverview || onLeads || onSales || onClients || onStrategy
   const unreadTotal = Object.values(chatUnread).reduce((s, u) => s + u.teamCount + u.clientCount, 0)
   const railItems = [
     {
@@ -240,8 +241,14 @@ export default function Sidebar() {
     },
     {
       key: 'finance', label: 'Фінанси', icon: TrendingUp,
-      active: section === 'finance' && !onDaily && !onProfile && !onRecord && !onDocs && !onOutreach && !onOverview && !onLeads && !onSales && !onClients,
+      active: section === 'finance' && !onDaily && !onProfile && !onRecord && !onDocs && !onOutreach && !onOverview && !onLeads && !onSales && !onClients && !onStrategy,
       go: () => { setSection('finance'); router.push('/') },
+    },
+    {
+      // Strategic planning space: OKR, KPI, initiatives, chat, docs, boards
+      key: 'strategy', label: 'Стратегія', icon: Compass,
+      active: onStrategy,
+      go: () => router.push('/strategy'),
     },
     {
       key: 'leads', label: 'Ліди', icon: Users,

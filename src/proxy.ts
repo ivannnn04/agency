@@ -40,8 +40,10 @@ export const config = {
   // - /api/push/* (subscribe from team dashboard; dispatch from Supabase webhook)
   // - /start (public PWA launcher — routes to the right sign-in)
   // - /api/outreach (browser Claude agents post proposals with an API key)
+  // - /api/strategy/* (the admin and team members with access; every route
+  //   checks the admin cookie or the member's Supabase token itself)
   // - /photo-demo + /api/photo-card (public AI postcard demo for a client)
   // - /privacy + /terms (public legal pages, linked from Google sign-in)
   // - /onboarding/* (the workspace tour video, watched by signed-in clients)
-  matcher: ['/((?!login|start|team/|team$|portal|client/|r/|api/recordings|api/auth|api/team|api/portal|api/clients/accept-invite|api/cron|api/push|api/outreach|api/fellow/webhook|photo-demo|api/photo-card|privacy|terms|onboarding/|api/seed-olga|_next/static|_next/image|favicon.ico|sw.js|icons/|manifest.webmanifest).*)'],
+  matcher: ['/((?!login|start|team/|team$|portal|client/|r/|api/recordings|api/auth|api/team|api/portal|api/clients/accept-invite|api/cron|api/push|api/outreach|api/strategy|api/fellow/webhook|photo-demo|api/photo-card|privacy|terms|onboarding/|api/seed-olga|_next/static|_next/image|favicon.ico|sw.js|icons/|manifest.webmanifest).*)'],
 }

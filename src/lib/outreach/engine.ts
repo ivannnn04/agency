@@ -2,7 +2,7 @@ import crypto from 'crypto'
 import supabaseAdmin from '@/lib/supabaseAdmin'
 import { sendPushTo } from '@/lib/pushServer'
 import { getSettings, getMarker, setMarker, type OutreachSettings } from './settings'
-import { ruleFilter, scamMatch, parseBudgetUsd, costRange, SERVICES, briefKey, JUNK_TITLE } from './filter'
+import { ruleFilter, scamMatch, parseBudgetUsd, costRange, SERVICES, briefKey, sameBrief, JUNK_TITLE } from './filter'
 import { scoreJob, writeBid, writeFollowup, AiError, type CaseRow } from './ai'
 import { validateMessage, firstNameOf } from './validate'
 import { notify, esc, type Buttons } from './telegram'
@@ -52,6 +52,7 @@ export interface Job {
   bid_attempts: number
   bid_problem: string | null
   bid_meta?: { hook?: string; cases?: string[]; no_close_case?: boolean } | null
+  raw?: { category?: string | null; timeline?: string | null; posted?: string | null } | null
   telegram_message_id: number | null
   created_at: string
   updated_at: string
@@ -161,6 +162,7 @@ export interface ExtJob {
   brief?: string
   budget_text?: string
   client_name?: string
+  responded?: boolean      // the platform shows we have already answered this brief
   raw?: unknown
 }
 
@@ -169,8 +171,24 @@ export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number |
     last_scan_at: now(), last_seen_at: now(), ...(credits != null ? { credits } : {}),
   }).eq('id', acc.id)
 
+  const { data: known } = await supabaseAdmin.from('outreach_jobs').select('id, external_id, brief, status')
+    .eq('platform', acc.platform).gte('created_at', new Date(Date.now() - 60 * 86400_000).toISOString())
+    .order('created_at', { ascending: false }).limit(2000)
+
+  // Briefs the platform marks as already answered: never bid on them again
+  for (const j of jobs.filter(x => x.responded)) {
+    const mine = (known ?? []).filter(k => k.external_id === String(j.external_id) || sameBrief(k.brief, j.brief))
+    for (const k of mine) {
+      if (['sent', 'skipped', 'scam', 'rejected', 'failed'].includes(k.status)) continue
+      await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled', error: 'на майданчику вже подано' })
+        .eq('job_id', k.id).eq('kind', 'bid').in('status', ['pending', 'draft'])
+      await setJob(k.id, { status: 'skipped', reject_reason: 'на майданчику вже подано на цей бриф' })
+      k.status = 'skipped'
+    }
+  }
+
   const rows = jobs
-    .filter(j => j.external_id && (j.brief || j.title))
+    .filter(j => !j.responded && j.external_id && (j.brief || j.title))
     .slice(0, 60)
     .map(j => ({
       platform: acc.platform,
@@ -184,18 +202,12 @@ export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number |
       account_id: acc.id,
       raw: j.raw ?? null,
     }))
-  // The board has no stable ids: drop briefs already known under another id
-  if (rows.length > 0) {
-    const { data: known } = await supabaseAdmin.from('outreach_jobs').select('brief')
-      .eq('platform', acc.platform).gte('created_at', new Date(Date.now() - 60 * 86400_000).toISOString())
-      .order('created_at', { ascending: false }).limit(2000)
-    const seen = new Set((known ?? []).map(k => briefKey(k.brief).slice(0, 160)).filter(k => k.length >= 40))
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const k = briefKey(rows[i].brief).slice(0, 160)
-      if (k.length < 40) continue
-      if (seen.has(k)) rows.splice(i, 1)
-      else seen.add(k)
-    }
+  // The same brief already known under another id (older scans had no real ids)
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i]
+    const dup = (known ?? []).some(k => k.external_id !== r.external_id && sameBrief(k.brief, r.brief)) ||
+      rows.some((o, n) => n < i && sameBrief(o.brief, r.brief))
+    if (dup) rows.splice(i, 1)
   }
   let fresh = 0
   if (rows.length > 0) {
@@ -302,7 +314,7 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
 
   if (!opts.rewrite) {
     // 1. rules
-    const rule = ruleFilter(job, { stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd, services: s.services, bidAll: s.bid_all })
+    const rule = ruleFilter(job, { stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd, services: s.services, bidAll: s.bid_all, category: job.raw?.category })
     if (!rule.pass) {
       await setJob(job.id, { status: rule.scam ? 'scam' : 'rejected', reject_reason: rule.reason ?? null })
       return
@@ -344,7 +356,8 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
   const firstName = firstNameOf(job.client_name)
   if (!firstName) {
     const { data: tried } = await supabaseAdmin.from('outreach_actions').select('id').eq('job_id', job.id).eq('kind', 'detail').limit(1)
-    if (acc && platformUrl(job.platform, job.url) && !tried?.length) {
+    // Dribbble briefs carry no client name anywhere: nothing to read on the page
+    if (acc && job.platform !== 'dribbble' && platformUrl(job.platform, job.url) && !tried?.length) {
       await supabaseAdmin.from('outreach_actions').insert({
         account_id: acc.id, kind: 'detail', job_id: job.id, payload: { url: job.url }, approved_via: 'auto',
       })
@@ -554,7 +567,7 @@ export async function sweepStale() {
 }
 
 // Sends need the extension that knows Dribbble's "Respond to Brief" flow
-export const MIN_SEND_VERSION = '1.4.0'
+export const MIN_SEND_VERSION = '1.5.0'
 const older = (v: string | undefined | null, min: string) => {
   const a = String(v ?? '0').split('.').map(Number), b = min.split('.').map(Number)
   for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0)
@@ -584,13 +597,13 @@ export async function takeAction(acc: Account, extVersion?: string) {
   if (!a) return null
   if (a.kind === 'bid' && a.job_id) {
     const job = await getJob(a.job_id)
-    const key = briefKey(job?.brief)
+    const key = briefKey(job?.brief, 1500)
     // One brief, one bid: the same brief may sit in the base twice under two card ids
     if (job && key.length >= 40) {
       const { data: sent } = await supabaseAdmin.from('outreach_jobs').select('id, brief')
         .eq('platform', job.platform).eq('status', 'sent').neq('id', job.id)
         .gte('updated_at', new Date(Date.now() - 60 * 86400_000).toISOString()).limit(500)
-      if ((sent ?? []).some(x => briefKey(x.brief).slice(0, 160) === key.slice(0, 160))) {
+      if ((sent ?? []).some(x => sameBrief(x.brief, job.brief))) {
         await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled', error: 'дубль: на цей бриф бід уже надіслано' }).eq('id', a.id)
         await setJob(job.id, { status: 'skipped', reject_reason: 'дубль уже надісланого брифу' })
         return null
@@ -622,6 +635,13 @@ export async function recordResult(acc: Account, r: {
   if (r.credits != null) await supabaseAdmin.from('outreach_bot_accounts').update({ credits: r.credits }).eq('id', acc.id)
   if (r.stop) await pauseAccount(acc, r.stop.kind, r.stop.message)
 
+  // The platform shows this brief as already answered: not a failure, no retry
+  if (!r.ok && (r.data as { already?: boolean } | undefined)?.already) {
+    await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled', error: 'на майданчику вже подано', taken_at: null }).eq('id', a.id)
+    if (a.job_id) await setJob(a.job_id, { status: 'skipped', reject_reason: 'на майданчику вже подано на цей бриф' })
+    await logEvent('already_sent', 'На цей бриф уже подано — пропущено', { account: acc.id, job: a.job_id })
+    return { ok: true }
+  }
   if (!r.ok) {
     const retry = r.submitted === false && (a.attempts ?? 1) < 3
     await supabaseAdmin.from('outreach_actions').update({
@@ -672,6 +692,7 @@ export async function recordResult(acc: Account, r: {
       approved_via: a.approved_via,
       notes: job.bid_meta ? `Cases: ${(job.bid_meta.cases ?? []).join(', ') || '—'} · Hook: ${job.bid_meta.hook ?? '—'}` : null,
       last_our_message_at: now(),
+      thread_url: platformUrl(acc.platform, String(r.data?.thread_url ?? '')) ? String(r.data!.thread_url).slice(0, 500) : null,
       next_followup_at: isTest ? null : new Date(Date.now() + s.followup_days[0] * 86400_000).toISOString(),
     }).select('id').single()
     await setJob(job.id, { status: 'sent', proposal_id: prop?.id ?? null })
@@ -795,22 +816,33 @@ export async function handleInbox(acc: Account, rows: InboxRow[]) {
   const open: string[] = []
   for (const row of rows.slice(0, 30)) {
     if (!platformUrl(acc.platform, row.thread_url)) continue
-    let { data: p } = await supabaseAdmin.from('outreach_proposals')
-      .select('id, thread_seen_at, sent_at, client_name').eq('account_id', acc.id).eq('thread_url', row.thread_url).maybeSingle()
-    if (!p && row.name) {
-      // a fresh bid's thread: match by the client's name, only when exactly one fits
-      const { data: cands } = await supabaseAdmin.from('outreach_proposals')
-        .select('id, thread_seen_at, sent_at, client_name').eq('account_id', acc.id).is('thread_url', null)
-        .gte('sent_at', new Date(Date.now() - 45 * 86400_000).toISOString())
-      const name = row.name.trim().toLowerCase()
-      const fit = (cands ?? []).filter(c => {
+    type P = { id: string; thread_seen_at: string | null; sent_at: string; client_name: string | null; cover_letter?: string | null; thread_url?: string | null }
+    const same = (u: string | null | undefined) => String(u ?? '').replace(/[?#].*$/, '').replace(/\/+$/, '')
+    const { data: recent } = await supabaseAdmin.from('outreach_proposals')
+      .select('id, thread_seen_at, sent_at, client_name, cover_letter, thread_url').eq('account_id', acc.id)
+      .gte('sent_at', new Date(Date.now() - 45 * 86400_000).toISOString()).limit(500)
+    let p: P | null = (recent ?? []).find(c => c.thread_url && same(c.thread_url) === same(row.thread_url)) ?? null
+    if (p && p.thread_url !== row.thread_url) await supabaseAdmin.from('outreach_proposals').update({ thread_url: row.thread_url }).eq('id', p.id)
+    if (!p) {
+      // A fresh bid's conversation. Dribbble briefs carry no client name, so
+      // the surest sign is the preview: it starts like our own letter. The
+      // name is a second sign. Only when exactly one bid fits.
+      const free = (recent ?? []).filter(c => !c.thread_url)
+      const pv = normText(row.preview ?? '').slice(0, 40)
+      const name = (row.name ?? '').trim().toLowerCase()
+      const fit = free.filter(c => {
+        const letter = normText(c.cover_letter ?? '')
         const cn = (c.client_name ?? '').trim().toLowerCase()
-        return cn && (cn === name || cn.split(/\s+/)[0] === name.split(/\s+/)[0])
+        return (pv.length >= 20 && letter.startsWith(pv)) || (!!cn && !!name && (cn === name || cn.split(/\s+/)[0] === name.split(/\s+/)[0]))
       })
       if (fit.length === 1) {
         p = fit[0]
         await supabaseAdmin.from('outreach_proposals').update({ thread_url: row.thread_url }).eq('id', p.id)
       }
+    }
+    // the conversation list is where the client's name first appears
+    if (p && !p.client_name && row.name?.trim()) {
+      await supabaseAdmin.from('outreach_proposals').update({ client_name: row.name.trim().slice(0, 120) }).eq('id', p.id)
     }
     if (!p) continue
     const t = row.time ? new Date(row.time).getTime() : NaN

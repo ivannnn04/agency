@@ -77,7 +77,10 @@ const SCAM_HINT: [RegExp, string][] = [
   [/\b(check|cashier'?s check|send you (the )?equipment|purchase (the )?software)\b/i, 'скам: чек / купівля обладнання'],
 ]
 
-export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFloor: number; services?: string[]; bidAll?: boolean }):
+// Dribbble's own category of a brief that is never our work
+const OFF_CATEGORY = /illustration|animation|motion|video|3d|print|packaging|presentation|social|photo|writing|copy|marketing/i
+
+export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFloor: number; services?: string[]; bidAll?: boolean; category?: string | null }):
   { pass: boolean; reason?: string; scam?: boolean; noBudget?: boolean } {
   const text = `${job.title ?? ''}\n${job.brief ?? ''}`
   if (text.replace(/\s+/g, '').length < 40) return { pass: false, reason: 'сміття: майже немає тексту' }
@@ -89,6 +92,7 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
   // "Bid on everything": only garbage and scams are kept out
   if (opts.bidAll) return { pass: true, noBudget: parseBudgetUsd(job.budget_text) == null }
   for (const [re, why] of HARD_NO) if (re.test(text)) return { pass: false, reason: why }
+  if (opts.category && OFF_CATEGORY.test(opts.category)) return { pass: false, reason: `не наш профіль: категорія ${opts.category}` }
   const on = new Set(opts.services ?? DEFAULT_SERVICES)
   // The title asks for something we don't do and names none of our services
   const title = job.title ?? ''
@@ -96,7 +100,7 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
   const ordered = title.replace(/\s(for|to|on)\s(our|my|the|a|an|their|your)?\b.*$/i, '')
   const titleOurs = SERVICES.some(sv => on.has(sv.key) && sv.re.test(ordered))
   if (!titleOurs) for (const [re, why] of OFF_PROFILE) if (re.test(title)) return { pass: false, reason: `не наш профіль: ${why}` }
-  const hits = SERVICES.filter(sv => sv.re.test(text))
+  const hits = SERVICES.filter(sv => sv.re.test(text) || (opts.category ? sv.re.test(opts.category) : false))
   // Passes when it asks for at least one thing we do; the rest is judged by Claude
   if (!hits.some(sv => on.has(sv.key))) {
     return { pass: false, reason: hits.length ? `не наш профіль: ${hits.map(h => h.label.toLowerCase()).join(', ')}` : 'не наш профіль' }
@@ -110,8 +114,16 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
 // The same brief seen again with a new card id (the board has no stable ids):
 // letters only, so "posted 5 min ago" or a counter never changes it. The
 // extension computes the same key to find the card on the board.
-export function briefKey(text: string | null | undefined) {
-  return String(text ?? '').toLowerCase().replace(/[^a-z]+/g, '').slice(0, 300)
+export function briefKey(text: string | null | undefined, max = 300) {
+  return String(text ?? '').toLowerCase().replace(/[^a-z]+/g, '').slice(0, max)
+}
+// Two stored texts describe the same brief. Older jobs kept the whole card
+// text (title, "posted…", description); newer ones keep the description only,
+// so one may contain the start of the other.
+export function sameBrief(a: string | null | undefined, b: string | null | undefined) {
+  const ka = briefKey(a, 4000), kb = briefKey(b, 4000)
+  if (ka.length < 40 || kb.length < 40) return false
+  return ka.slice(0, 160) === kb.slice(0, 160) || ka.includes(kb.slice(0, 80)) || kb.includes(ka.slice(0, 80))
 }
 export const JUNK_TITLE = /^(verifications?|verified|new|featured|client|budget|posted.*|\$.*)$/i
 

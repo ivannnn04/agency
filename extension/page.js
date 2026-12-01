@@ -88,8 +88,8 @@
 
   // Letters only: survives "posted 5 min ago" → "1 h ago", counters, spacing.
   // The server computes the same key from the stored brief (filter.ts briefKey).
-  function briefKey(s) {
-    return String(s || '').toLowerCase().replace(/[^a-z]+/g, '').slice(0, 300)
+  function briefKey(s, max = 300) {
+    return String(s || '').toLowerCase().replace(/[^a-z]+/g, '').slice(0, max)
   }
   const JUNK_TITLE = /^(verifications?|verified|new|featured|client|budget|posted.*|\$.*)$/i
 
@@ -108,10 +108,68 @@
     return m ? Number(m[1].replace(/,/g, '')) : null
   }
 
+  // Dribbble's own markup (project-board-card). Read from the live site:
+  // every card carries the brief id, title, full description and pills.
+  const D = sel => ({
+    title: sel.card_title || '.project-board-card__title',
+    idAttr: sel.card_id_attr || 'data-project-board-listing',
+    desc: sel.card_desc || '.project-board-card__description',
+    pill: sel.card_pill || '.project-board-card__footer-pill',
+    sub: sel.card_sub || '.project-board-card__subtitle',
+    category: sel.card_category || '.project-board-card__category-badge',
+    sent: sel.card_sent || '.project-board-card__actions-feedback',
+    trigger: sel.card_trigger || '.project-board-card__actions-trigger',
+    action: sel.card_action || '.project-board-card__action',
+    dialog: sel.dialog || 'drb-dialog#message-dialog',
+    form: sel.form || '[data-message-dialog-form]',
+    message: sel.form_message_input || '#message-dialog-message',
+    min: sel.form_min_input || '[data-estimate-min-input], input[name="message[cost_estimate_min]"]',
+    max: sel.form_max_input || '[data-estimate-max-input], input[name="message[cost_estimate_max]"]',
+    submit: sel.form_submit || '[data-message-dialog-submit], .message-dialog__submit-btn',
+    error: sel.form_error || '[data-form-error]',
+    success: sel.form_success || '.message-dialog-success, [data-message-success-container]:not([hidden])',
+  })
+  const txt = el => (el?.innerText || el?.textContent || '').replace(/\s+\n/g, '\n').trim()
+
+  // The brief text of a card: its description without the "View Details" button
+  function cardBrief(card, d) {
+    const el = card.querySelector(d.desc)
+    if (!el) return ''
+    const c = el.cloneNode(true)
+    c.querySelectorAll('button, a').forEach(n => n.remove())
+    return [...c.querySelectorAll('p')].map(p => p.textContent.trim()).filter(Boolean).join('\n\n') || (c.textContent || '').replace(/\s+/g, ' ').trim()
+  }
+  function cardId(card, d) {
+    const t = card.querySelector(d.title)
+    return t?.getAttribute(d.idAttr) || /(\d{3,})/.exec(t?.getAttribute('href') || '')?.[1] || null
+  }
+
   function parseBoard(sel) {
+    const d = D(sel)
     const cards = sel.card ? [...document.querySelectorAll(sel.card)] : []
     const jobs = cards.map(card => {
       const text = card.innerText || ''
+      const titleEl = card.querySelector(d.title)
+      const id = cardId(card, d)
+      if (titleEl && id) {
+        const pills = [...card.querySelectorAll(d.pill)].map(txt).filter(Boolean)
+        const budget = pills.find(p => /[$€£]|\d/.test(p) && !/week|day|month|soon|sure|asap/i.test(p)) || null
+        const category = txt(card.querySelector(d.category)) || null
+        return {
+          external_id: String(id),
+          url: `https://dribbble.com/browse-project-briefs/${id}`,
+          title: txt(titleEl).slice(0, 300),
+          brief: cardBrief(card, d).slice(0, 12000),
+          budget_text: budget,
+          client_name: null,
+          responded: !!card.querySelector(d.sent),
+          raw: {
+            category, timeline: pills.find(p => p !== budget) || null, posted: txt(card.querySelector(d.sub)) || null,
+            client_handle: /recipient_id=([^&]+)/.exec(card.querySelector('[data-dialog-open-remote="message-dialog"]')?.getAttribute('data-remote-url') || '')?.[1] || null,
+          },
+        }
+      }
+      // unknown markup (or another platform): the generic reading
       const link = sel.card_link ? card.querySelector(sel.card_link) : null
       const url = link ? absUrl(link.getAttribute('href')) : null
       const idFromUrl = url && /(\d{3,})/.exec(url)?.[1]
@@ -122,12 +180,12 @@
       const budgetEl = sel.budget ? card.querySelector(sel.budget) : null
       const budget_text = (budgetEl?.innerText || /(?:[$€£]\s?[\d,.]+k?(?:\s*[-–]\s*[$€£]?\s?[\d,.]+k?)?|under\s+[$€£][\d,.]+k?)/i.exec(text)?.[0] || '').trim() || null
       const nameEl = sel.client_name ? card.querySelector(sel.client_name) : null
-      const titleEl = [...card.querySelectorAll('h2, h3, h4, [class*="title"]')]
+      const tEl = [...card.querySelectorAll('h2, h3, h4, [class*="title"]')]
         .find(el => { const t = (el.innerText || '').trim(); return t.length > 3 && !JUNK_TITLE.test(t) })
       return {
         external_id: String(external_id),
         url: url && /^https:\/\/(www\.)?dribbble\.com\//.test(url) ? url : null,
-        title: titleEl ? titleEl.innerText.trim().slice(0, 300) : null,
+        title: tEl ? tEl.innerText.trim().slice(0, 300) : null,
         brief: brief.slice(0, 12000),
         budget_text,
         client_name: nameEl ? nameEl.innerText.trim().slice(0, 120) : null,
@@ -137,147 +195,125 @@
     return { jobs, credits: readCredits(sel), cards: cards.length }
   }
 
-  // Job page → the client's name (and a fuller brief if there is one)
+  // Brief page → the full description (Dribbble shows no client names)
   function parseDetail(sel) {
-    const nameEl = deepOne(sel.client_name) ||
-      [...document.querySelectorAll('a[href^="/"], span, p, div')].find(el => /^(posted by|client)\b/i.test(el.innerText || '') && (el.innerText || '').length < 60)
-    let client_name = nameEl ? (nameEl.innerText || '').replace(/^(posted by|client)\s*:?\s*/i, '').trim() : null
-    if (client_name && client_name.length > 60) client_name = null
-    const text = document.body?.innerText || ''
-    const brief = between(text, sel.brief_start, sel.brief_end)
-    return { client_name, brief: brief.length > 60 && brief.length < 12000 ? brief : null }
+    const d = D(sel)
+    const card = document.querySelector(sel.card || '.project-board-card')
+    const brief = card ? cardBrief(card, d) : ''
+    return { client_name: null, brief: brief.length > 60 && brief.length < 12000 ? brief : null }
   }
 
-  // ---- the proposal form on the board -----------------------------------
+  // ---- sending a message to a brief --------------------------------------
+  // The card: by Dribbble's brief id; for jobs stored before ids were read —
+  // by the description text (the stored brief contains it)
   function findCard(sel, externalId, url, key) {
+    const d = D(sel)
     const cards = [...document.querySelectorAll(sel.card)]
-    const want = briefKey(key).slice(0, 120)
-    return cards.find(c =>
-      c.dataset.id === externalId || c.dataset.briefId === externalId ||
-      c.getAttribute('data-project-brief-id') === externalId ||
-      (url && [...c.querySelectorAll('a[href]')].some(a => absUrl(a.getAttribute('href')) === url)) ||
-      (externalId.startsWith('h') && hash((c.innerText || '').slice(0, 400)) === externalId),
-    ) || (want.length >= 40
-      ? cards.find(c => briefKey(between(c.innerText || '', sel.brief_start, sel.brief_end)).startsWith(want))
-      : null)
-  }
-
-  // A real mouse press. Dropdowns (Radix and alike) open on pointerdown and
-  // ignore a bare element.click(); items select on click.
-  function press(el, withClick = true) {
-    el.scrollIntoView({ block: 'center' })
-    const r = el.getBoundingClientRect()
-    const o = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 }
-    const P = window.PointerEvent || MouseEvent
-    el.dispatchEvent(new P('pointerover', { ...o, pointerType: 'mouse', isPrimary: true }))
-    el.dispatchEvent(new P('pointerdown', { ...o, buttons: 1, pointerType: 'mouse', isPrimary: true }))
-    el.dispatchEvent(new MouseEvent('mousedown', { ...o, buttons: 1 }))
-    el.focus?.()
-    el.dispatchEvent(new P('pointerup', { ...o, pointerType: 'mouse', isPrimary: true }))
-    el.dispatchEvent(new MouseEvent('mouseup', o))
-    if (withClick) el.dispatchEvent(new MouseEvent('click', o))
-  }
-
-  function respondButton(sel, card) {
-    return clickable(card, sel.card_menu_text) || (sel.card_menu ? card.querySelector(sel.card_menu) : null)
+    const idFromUrl = /browse-project-briefs\/(\d+)/.exec(url || '')?.[1]
+    const byId = cards.find(c => { const id = cardId(c, d); return id && (id === externalId || id === idFromUrl) })
+    if (byId) return byId
+    const want = briefKey(key, 4000)
+    if (want.length < 40) return null
+    return cards.find(c => {
+      const k = briefKey(cardBrief(c, d), 80)
+      return k.length >= 40 && want.includes(k)
+    }) || cards.find(c => {
+      const t = briefKey(txt(c.querySelector(d.title)), 80)
+      return t.length >= 12 && want.includes(t)
+    }) || null
   }
 
   // What is on screen right now — for the error message when a step fails
   function onScreen() {
     return [...new Set(deepAll('button, [role="menuitem"], [role="option"], [role="button"], a, li')
-      .filter(visible).map(el => (el.innerText || '').trim().split('\n')[0]).filter(t => t && t.length < 40))].slice(0, 25).join(' | ')
+      .filter(visible).map(el => (el.innerText || '').trim().split('\n')[0]).filter(t => t && t.length < 40))].slice(-25).join(' | ')
   }
+  const isSend = (el, sel) => re(sel.form_open_text || 'Send (a )?message[\\s\\S]*').test(txt(el))
+  const plain = html => String(html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 
-  function openForm(sel, externalId, url, key) {
-    const card = findCard(sel, externalId, url, key)
-    if (!card) return { ok: false, error: 'картку джоби не знайдено на дошці (можливо, вже закрита)' }
-    card.scrollIntoView({ block: 'center' })
-    card.setAttribute('data-gx-target', '1')
-    // Dribbble: "Respond to Brief" on the card opens a menu → "Send a message".
-    // A direct item on the card is taken if the menu is already open.
-    const direct = clickable(card, sel.form_open_text)
-    if (direct) { press(direct); return { ok: true, step: 'direct' } }
-    const menu = respondButton(sel, card)
-    if (!menu) return { ok: false, error: 'на картці немає кнопки «Respond to Brief»' }
-    press(menu, false)   // pointerdown opens the menu; a click after it would close it again
-    return { ok: true, step: 'menu', clicked: (menu.innerText || '').trim().slice(0, 40) }
-  }
-
-  // The menu may open on pointerdown, on click or on Enter: try them in turn
-  function pickFormItem(sel, attempt = 0) {
-    const item = clickable(document, sel.form_open_text)
-    if (item) { press(item); return { ok: true } }
-    const card = document.querySelector('[data-gx-target="1"]')
-    const menu = card && respondButton(sel, card)
-    if (menu && attempt === 0) { menu.click(); return { ok: false, retry: true } }
-    if (menu && attempt === 1) {
-      menu.focus()
-      for (const type of ['keydown', 'keyup']) menu.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
-      return { ok: false, retry: true }
-    }
-    return { ok: false, error: `меню «Respond to Brief» не відкрилось або в ньому немає «Send Message». На екрані: ${onScreen()}` }
-  }
-
-  function formRoot(sel) {
-    const ta = deepAll(sel.form_message || 'textarea').filter(visible)[0]
-    if (!ta) return null
-    let root = ta
-    for (let i = 0; i < 8 && root.parentNode; i++) {
-      root = root.parentNode instanceof ShadowRoot ? root.parentNode.host : root.parentNode
-      if (root.querySelector && (root.querySelector('button') || root.shadowRoot)) break
-    }
-    return { ta, root }
-  }
-
-  // Search the form's own (shadow) tree first, then the whole page
-  const scope = f => f.root.shadowRoot || f.root
-
-  function fillForm(sel, message, min, max) {
-    const f = formRoot(sel)
-    if (!f) return { ok: false, error: `форма Send Message не відкрилась. На екрані: ${onScreen()}` }
-    setValue(f.ta, message)
-    let minEl = deepOne(sel.form_cost_min, scope(f)) || deepOne(sel.form_cost_min)
-    let maxEl = deepOne(sel.form_cost_max, scope(f)) || deepOne(sel.form_cost_max)
-    // Cost Estimate without telling names: the two number fields of the form, in order
-    if (!minEl || !maxEl || minEl === maxEl) {
-      const nums = deepAll('input', scope(f)).filter(visible)
-        .filter(el => /^(number|text|tel)?$/i.test(el.getAttribute('type') || '') && el !== f.ta &&
-          /min|max|cost|budget|price|estimate|\$|^$/i.test(`${el.name} ${el.placeholder} ${el.getAttribute('aria-label') || ''} ${el.closest('label')?.innerText || ''}`) &&
-          (el.getAttribute('type') === 'number' || el.inputMode === 'numeric' || el.inputMode === 'decimal' || /min|max|cost|\$/i.test(`${el.name} ${el.placeholder}`)))
-      const pick = list => list.filter(el => el !== f.ta)
-      if (nums.length >= 2) { minEl = nums[0]; maxEl = nums[1] } else {
-        const all = pick(deepAll('input[type="number"], input[inputmode="numeric"], input[inputmode="decimal"]').filter(visible))
-        if (all.length >= 2) { minEl = all[0]; maxEl = all[1] }
+  // Sending a message to a brief.
+  //
+  // Dribbble's own UI (the "Respond to brief" menu, the message dialog) is
+  // driven by CSS transitions and requestAnimationFrame, and Chrome runs
+  // neither in a tab nobody is looking at — so clicking through it only works
+  // while the tab is on screen. The worker tab is a background tab, so we do
+  // what the site's own script does when "Send message" is pressed: load the
+  // form the "Send Message" item points to, fill it, and post it.
+  //
+  // Step 1 (no side effects, safe to repeat): find the card, read the form.
+  async function prepareIntro(sel, externalId, url, key, message, min, max) {
+    try {
+      const d = D(sel)
+      window.__gxIntro = null
+      const card = findCard(sel, String(externalId), url, key)
+      if (!card) return { ok: false, missing: true, error: 'картку джоби не знайдено (можливо, бриф уже закрито)' }
+      if (card.querySelector(d.sent)) return { ok: false, already: true, error: 'на цей бриф уже подано («Intro message sent»)' }
+      const action = [...card.querySelectorAll('[data-remote-url]')]
+        .find(el => el.getAttribute('data-dialog-open-remote') === 'message-dialog' || (el.matches(d.action) && isSend(el, sel)))
+      const remote = action?.getAttribute('data-remote-url') || ''
+      if (!/^\/messages\/new\?/.test(remote)) {
+        return { ok: false, error: `на картці немає дії «Send Message». На картці: ${[...card.querySelectorAll('button, a')].map(e => txt(e).split('\n')[0]).filter(Boolean).join(' | ').slice(0, 250)}` }
       }
+      const res = await fetch(remote, { method: 'GET', headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+      if (res.status === 429 || res.status === 403) return { ok: false, status: res.status, error: `Dribbble відповів ${res.status} на відкриття форми` }
+      if (!res.ok) return { ok: false, error: `форма повідомлення не завантажилась (${res.status})` }
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html')
+      doc.querySelectorAll('script, img, iframe, link, style, video').forEach(n => n.remove())
+      const found = doc.querySelector(d.form) || [...doc.querySelectorAll('form')].find(f => f.querySelector('textarea'))
+      if (!found) return { ok: false, error: `Dribbble не показав форму повідомлення: «${plain(doc.body?.innerHTML).slice(0, 220)}»` }
+      // a detached copy in this document: FormData reads it like the real form
+      const form = document.importNode(found, true)
+      const areas = [...form.querySelectorAll('#message-dialog-message, #message-dialog-details')]
+      if (!areas.length) { const t = form.querySelector('textarea'); if (t) areas.push(t) }
+      const minEl = form.querySelector(d.min), maxEl = form.querySelector(d.max)
+      const names = [...form.querySelectorAll('input, textarea, select')].map(e => e.name || e.id).filter(Boolean)
+      if (!areas.length) return { ok: false, error: `у формі немає поля повідомлення. Поля: ${names.join(', ').slice(0, 250)}` }
+      if (!minEl || !maxEl) return { ok: false, error: `у формі немає полів Cost Estimate. Поля: ${names.join(', ').slice(0, 250)}` }
+      const floor = Number(String(minEl.getAttribute('data-estimate-min-cost') || '').replace(/[^\d.]/g, '')) || 10
+      const lo = Math.max(Math.round(Number(min) || 0), floor)
+      const hi = Math.max(Math.round(Number(max) || 0), lo + 1)
+      areas.forEach(t => { t.value = message })
+      minEl.disabled = false; maxEl.disabled = false
+      minEl.value = String(lo); maxEl.value = String(hi)
+      const action_url = new URL(form.getAttribute('action') || '', location.origin)
+      if (action_url.origin !== location.origin) return { ok: false, error: `форма веде на чужу адресу: ${action_url.origin}` }
+      const fd = new FormData(form)
+      if (![...fd.values()].some(v => v === message)) return { ok: false, error: `текст не потрапив у форму. Поля: ${[...fd.keys()].join(', ').slice(0, 250)}` }
+      window.__gxIntro = { id: String(externalId), action: action_url.href, fd, posted: false }
+      return { ok: true, min: lo, max: hi, fields: [...new Set(fd.keys())].join(', ').slice(0, 300) }
+    } catch (e) {
+      return { ok: false, error: `підготовка форми: ${e.message || e}` }
     }
-    if (!minEl || !maxEl) return { ok: false, error: 'не знайшов поля Cost Estimate (мінімум / максимум)' }
-    setValue(minEl, String(min))
-    setValue(maxEl, String(max))
-    return { ok: true, cost: true }
   }
 
-  function submitForm(sel) {
-    const f = formRoot(sel)
-    if (!f) return { ok: false, error: 'форма зникла перед відправкою' }
-    const btn = clickable(scope(f), sel.form_submit_text) || clickable(document, sel.form_submit_text)
-    if (!btn) return { ok: false, error: 'немає кнопки відправки' }
-    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return { ok: false, error: 'кнопка відправки неактивна (перевір поля Cost Estimate)' }
-    // "Message sent" may already sit on other cards: only a NEW one counts
-    window.__gxSuccessBefore = successCount(sel)
-    press(btn)
-    return { ok: true }
+  // Step 2: post it — once. A second call for the same form is refused.
+  async function postIntro(externalId) {
+    const it = window.__gxIntro
+    if (!it || it.id !== String(externalId)) return { ok: false, notPosted: true, error: 'форма не підготовлена' }
+    if (it.posted) return { ok: false, unknown: true, error: 'ця форма вже відправлялась' }
+    it.posted = true
+    try {
+      const res = await fetch(it.action, { method: 'POST', body: it.fd, headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+      const text = await res.text()
+      if (res.ok) {
+        // the success screen links to the new conversation
+        const path = /data-thread-path="([^"]+)"/.exec(text)?.[1] || /href="(\/messages\/[^"#?]+)"/.exec(text)?.[1] || null
+        return { ok: true, status: res.status, thread_url: path ? absUrl(path.replace(/&amp;/g, '&')) : null }
+      }
+      // 422 = Dribbble checked the form and refused it: nothing was sent
+      return { ok: false, status: res.status, notPosted: res.status === 422, error: res.status === 422 ? `Dribbble не прийняв форму: ${plain(text).slice(0, 250)}` : `Dribbble відповів ${res.status}` }
+    } catch (e) {
+      return { ok: false, unknown: true, error: `мережа під час відправки: ${e.message || e}` }
+    }
   }
 
-  function successCount(sel, t = deepText()) {
-    const rx = new RegExp(sel.success_re || (sel.success_text || 'Intro message sent').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
-    return (t.match(rx) || []).length
-  }
-
-  function successShown(sel) {
-    const t = deepText()
-    const err = /(error|something went wrong|not enough credits|must be (less|greater))/i.exec(t)
-    const ok = successCount(sel, t) > (window.__gxSuccessBefore ?? 0)
-    return { ok, error: err ? err[0] : null }
+  // The truth after a reload: does the card say "Intro message sent"?
+  function cardState(sel, externalId, url, key) {
+    const card = findCard(sel, String(externalId), url, key)
+    if (!card) return { state: 'missing' }
+    const fb = card.querySelector(D(sel).sent)
+    const link = fb ? (fb.closest('a[href]') || fb.querySelector('a[href]') || (fb.matches('a[href]') ? fb : null)) : null
+    return { state: fb ? 'sent' : 'open', thread_url: link ? absUrl(link.getAttribute('href')) : null }
   }
 
   // ---- inbox / threads ---------------------------------------------------
@@ -331,5 +367,5 @@
     return { url: location.href, html: '<!doctype html>\n' + clone.outerHTML }
   }
 
-  window.__gx = { detectStop, parseBoard, readCredits, parseDetail, openForm, pickFormItem, fillForm, submitForm, successShown, parseInbox, parseThread, sendReply, replyState, snapshot }
+  window.__gx = { detectStop, parseBoard, readCredits, parseDetail, prepareIntro, postIntro, cardState, parseInbox, parseThread, sendReply, replyState, snapshot }
 })()

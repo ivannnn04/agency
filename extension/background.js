@@ -24,7 +24,7 @@ const set = (k, v) => chrome.storage.local.set({ [k]: v })
 
 async function log(line, level = 'info') {
   const logs = (await get('logs')) || []
-  logs.unshift({ t: new Date().toISOString(), level, line: String(line).slice(0, 300) })
+  logs.unshift({ t: new Date().toISOString(), level, line: String(line).slice(0, 700) })
   await set('logs', logs.slice(0, 40))
 }
 
@@ -154,41 +154,50 @@ async function doAction(cfg, action) {
     }
 
     if (action.kind === 'bid') {
-      const tabId = await go(sel.board_url)
+      const id = String(p.external_id), key = p.brief_key || ''
+      // the brief's own page when we know its id (any board page); else the board
+      const own = /^https:\/\/dribbble\.com\/browse-project-briefs\/\d+$/.test(p.url || '') ? p.url : null
+      let page = own || sel.board_url
+      let tabId = await go(page)
       await checkStop(tabId, sel)
-      let r = await call(tabId, 'openForm', sel, String(p.external_id), p.url || null, p.brief_key || '')
-      if (!r.ok) throw new Error(r.error)
-      await human()
-      if (r.step === 'menu') {
-        for (let attempt = 0; ; attempt++) {
-          r = await call(tabId, 'pickFormItem', sel, attempt)
-          if (r.ok) break
-          if (!r.retry) throw new Error(r.error)
-          await human(1200, 2200)
-        }
-        await human(2000, 4000)
+      let r = await call(tabId, 'prepareIntro', sel, id, p.url || null, key, p.message, p.cost_min, p.cost_max)
+      if (!r.ok && !r.already && own && !r.status) {
+        // the brief page did not have it: look on the board
+        page = sel.board_url
+        tabId = await go(page)
+        await checkStop(tabId, sel)
+        r = await call(tabId, 'prepareIntro', sel, id, p.url || null, key, p.message, p.cost_min, p.cost_max)
       }
-      r = await call(tabId, 'fillForm', sel, p.message, p.cost_min, p.cost_max)
+      if (r.already) {
+        // Dribbble itself says we have already answered this brief
+        await report({ ok: false, submitted: false, error: r.error, data: { already: true } })
+        await log('Вже подано на цей бриф — пропускаю')
+        return
+      }
+      if (r.status === 429 || r.status === 403) throw new Stop({ kind: r.status === 429 ? 'rate_limited' : 'http_403', message: r.error })
       if (!r.ok) throw new Error(r.error)
-      await human(2000, 4500)
-      await checkStop(tabId, sel)
-      r = await call(tabId, 'submitForm', sel)
-      if (!r.ok) throw new Error(r.error)
+      await human(5000, 11000)   // a person reads the brief and types
       submitted = true
-      // success counts ONLY on the platform's confirmation text
-      for (let i = 0; i < 14; i++) {
-        await sleep(1500)
-        const s = await call(tabId, 'successShown', sel)
-        if (s.ok) {
-          await sleep(1500)
-          const credits = await call(tabId, 'readCredits', sel)
-          await report({ ok: true, credits })
-          await log('✅ Бід надіслано («Intro message sent»)')
-          return
-        }
-        if (s.error && i > 3) throw new Error(`майданчик: ${s.error}`)
+      const sent = await call(tabId, 'postIntro', id)
+      if (!sent.ok && sent.notPosted) { submitted = false; throw new Error(sent.error) }
+      if (sent.status === 429 || sent.status === 403) throw new Stop({ kind: sent.status === 429 ? 'rate_limited' : 'http_403', message: sent.error })
+      // the truth is on a freshly loaded page: "Intro message sent" on the card
+      let state = 'open', thread = sent.thread_url || null
+      for (let i = 0; i < 2 && state === 'open'; i++) {
+        await sleep(i ? 6000 : 2500)
+        tabId = await go(page)
+        const st = await call(tabId, 'cardState', sel, id, p.url || null, key)
+        state = st.state
+        thread = thread || st.thread_url || null
       }
-      throw new Error('немає підтвердження «Intro message sent»')
+      if (state === 'sent' || (sent.ok && state === 'missing')) {
+        const credits = await call(tabId, 'readCredits', sel)
+        await report({ ok: true, credits, data: { thread_url: /^https:\/\/dribbble\.com\/messages\//.test(thread || '') ? thread : null } })
+        await log(`✅ Бід надіслано («Intro message sent»), Cost Estimate $${r.min}–${r.max}`)
+        return
+      }
+      if (!sent.ok) { submitted = false; throw new Error(`${sent.error} — на картці немає «Intro message sent», не надіслано`) }
+      throw new Error('Dribbble прийняв запит, але на картці немає «Intro message sent» — перевір переписку')
     }
 
     if (action.kind === 'followup') {

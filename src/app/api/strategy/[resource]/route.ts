@@ -34,7 +34,10 @@ const oneOf = (list: string[]) => (x: unknown) => (typeof x === 'string' && list
 const bool = (x: unknown) => (typeof x === 'boolean' ? x : undefined)
 const html = (max = 400_000) => (x: unknown) => (x === null ? null : typeof x === 'string' ? x.slice(0, max) : undefined)
 
+const tagList = (x: unknown) => (Array.isArray(x) ? [...new Set(x.filter(isUuid))].slice(0, 12) : undefined)
+
 const INITIATIVE = {
+  tags: tagList,
   title: (x: unknown) => str(x, 300) || undefined, description_html: html(), description_text: html(100_000),
   status: oneOf(STATUS), priority: oneOf(PRIORITY), owner: (x: unknown) => optStr(x, 64),
   start_date: optDate, due_date: optDate, kr_id: (x: unknown) => (x === null ? null : isUuid(x) ? x : undefined),
@@ -42,6 +45,7 @@ const INITIATIVE = {
 }
 
 const EVENT = {
+  tags: tagList,
   description: (x: unknown) => optStr(x, 4000), kind: oneOf(['marketing', 'content', 'event', 'meeting', 'launch', 'deadline', 'other']),
   start_time: (x: unknown) => (x === null || x === '' ? null : typeof x === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x) ? x : undefined),
   owner: (x: unknown) => optStr(x, 64), initiative_id: (x: unknown) => (x === null ? null : isUuid(x) ? x : undefined),
@@ -92,7 +96,7 @@ const handlers: Record<string, Partial<Record<string, Handler>>> = {
   initiatives: {
     GET: async () => {
       const { data, error } = await list(db.from('strategy_initiatives')
-        .select('id, title, description_text, status, priority, owner, start_date, due_date, kr_id, color, sort, created_at, updated_at')
+        .select('id, title, description_text, status, priority, owner, start_date, due_date, kr_id, color, tags, sort, created_at, updated_at')
         .order('sort').order('created_at'))
       if (error) return dbError(error)!
       const ids = data.map(i => i.id as string)
@@ -475,6 +479,48 @@ const handlers: Record<string, Partial<Record<string, Handler>>> = {
     },
   },
 
+  // ------------------------------------------------------------ tags
+  tags: {
+    GET: async () => {
+      const { data, error } = await db.from('strategy_tags').select('id, name, color, sort').order('sort').order('created_at')
+      return dbError(error) ?? ok({ tags: data ?? [] })
+    },
+    POST: async ({ body }) => {
+      const name = str(body.name, 40)
+      if (!name) return bad('Порожня назва')
+      const color = typeof body.color === 'string' && /^#[0-9a-f]{6}$/i.test(body.color) ? body.color : '#64748b'
+      const { data, error } = await db.from('strategy_tags').insert({ name, color, sort: Date.now() }).select().single()
+      if (error?.code === '23505' || /duplicate|unique/i.test(error?.message ?? '')) return bad('Такий тег уже є')
+      return dbError(error) ?? ok({ tag: data })
+    },
+    PATCH: async ({ body }) => {
+      if (!isUuid(body.id)) return bad('Немає id')
+      const row = fields(body, {
+        name: x => str(x, 40) || undefined, sort: optNum,
+        color: x => (typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x) ? x : undefined),
+      })
+      // nothing valid to change: answer with the tag as it is
+      const { data, error } = Object.keys(row).length
+        ? await db.from('strategy_tags').update(row).eq('id', body.id).select().single()
+        : await db.from('strategy_tags').select().eq('id', body.id).single()
+      if (error?.code === '23505' || /duplicate|unique/i.test(error?.message ?? '')) return bad('Такий тег уже є')
+      return dbError(error) ?? ok({ tag: data })
+    },
+    // the tag also leaves every initiative and event that had it
+    DELETE: async ({ body }) => {
+      if (!isUuid(body.id)) return bad('Немає id')
+      for (const table of ['strategy_initiatives', 'strategy_events']) {
+        const { data } = await db.from(table).select('id, tags')
+        for (const r of data ?? []) {
+          const t = (r.tags as string[] | null) ?? []
+          if (t.includes(body.id as string)) await db.from(table).update({ tags: t.filter(x => x !== body.id) }).eq('id', r.id)
+        }
+      }
+      const { error } = await db.from('strategy_tags').delete().eq('id', body.id)
+      return dbError(error) ?? ok()
+    },
+  },
+
   // -------------------------------------------------------- calendar
   // ?from=YYYY-MM-DD&to=YYYY-MM-DD — events that touch the range, plus the
   // initiative deadlines and checklist steps due in it
@@ -484,7 +530,7 @@ const handlers: Record<string, Partial<Record<string, Handler>>> = {
       if (!from || !to) return bad('Потрібні from і to')
       const [ev, inits, steps] = await Promise.all([
         db.from('strategy_events').select('*').lte('start_date', to).gte('end_date', from).order('start_date').order('start_time'),
-        db.from('strategy_initiatives').select('id, title, status, owner, start_date, due_date, color, priority')
+        db.from('strategy_initiatives').select('id, title, status, owner, start_date, due_date, color, priority, tags')
           .or(`and(due_date.gte.${from},due_date.lte.${to}),and(start_date.gte.${from},start_date.lte.${to})`),
         db.from('strategy_checklist').select('id, initiative_id, text, done, owner, due_date').gte('due_date', from).lte('due_date', to),
       ])

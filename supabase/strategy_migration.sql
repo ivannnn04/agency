@@ -194,6 +194,23 @@ create table if not exists strategy_events (
 create index if not exists strategy_events_range_idx on strategy_events (start_date, end_date);
 alter table strategy_events enable row level security;
 
+-- Теги з кольорами: маркетинг, операційка, команда… Ініціатива або подія
+-- підсвічується кольором свого першого тегу.
+create table if not exists strategy_tags (
+  id uuid primary key default gen_random_uuid(),
+  name text not null unique,
+  color text not null default '#64748b',
+  sort double precision default 0,
+  created_at timestamptz default now()
+);
+alter table strategy_tags enable row level security;
+alter table strategy_initiatives add column if not exists tags jsonb not null default '[]'::jsonb;
+alter table strategy_events add column if not exists tags jsonb not null default '[]'::jsonb;
+insert into strategy_tags (name, color, sort) values
+  ('Маркетинг', '#ec4899', 1), ('Продажі', '#f59e0b', 2), ('Операційка', '#3b82f6', 3),
+  ('Команда', '#10b981', 4), ('Продукт', '#a855f7', 5)
+on conflict (name) do nothing;
+
 -- Закрито для браузера: RLS без політик (доступ тільки сервером)
 do $$
 declare t text;
@@ -201,7 +218,7 @@ begin
   foreach t in array array[
     'strategy_members', 'strategy_objectives', 'strategy_key_results', 'strategy_kr_checkins',
     'strategy_kpis', 'strategy_kpi_values', 'strategy_initiatives', 'strategy_checklist',
-    'strategy_docs', 'strategy_boards', 'strategy_links', 'strategy_messages', 'strategy_reads', 'strategy_events'
+    'strategy_docs', 'strategy_boards', 'strategy_links', 'strategy_messages', 'strategy_reads', 'strategy_events', 'strategy_tags'
   ] loop
     execute format('alter table %I enable row level security', t);
   end loop;

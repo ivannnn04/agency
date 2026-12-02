@@ -7,6 +7,7 @@ import {
 import { STATUSES, PRIORITIES, quarterOf, shiftQuarter, quarterRange, quarterLabel } from '@/lib/strategy/shared'
 import { useStrategy, type Initiative } from './store'
 import { Avatar, Empty, fmtDate, todayIso, inputCls, btnPrimary } from './ui'
+import { TagChips, TagFilter } from './Tags'
 
 type View = 'kanban' | 'timeline' | 'list'
 
@@ -25,7 +26,7 @@ export function useCreateInitiative() {
 }
 
 export function InitiativeCard({ it, compact, onDragStart }: { it: Initiative; compact?: boolean; onDragStart?: (e: React.DragEvent) => void }) {
-  const { person, openInitiative, okr } = useStrategy()
+  const { person, openInitiative, okr, colorFor } = useStrategy()
   const owner = person(it.owner)
   const today = todayIso()
   const overdue = it.due_date && it.status !== 'done' && it.due_date < today
@@ -38,12 +39,13 @@ export function InitiativeCard({ it, compact, onDragStart }: { it: Initiative; c
       onDragStart={onDragStart}
       onClick={() => openInitiative(it.id)}
       className="group bg-white rounded-xl border border-gray-200 p-3 cursor-pointer hover:border-gray-300 hover:shadow-sm transition-all"
-      style={{ borderLeft: `3px solid ${it.color || p.color}` }}
+      style={{ borderLeft: `3px solid ${colorFor(it)}`, background: it.tags?.length ? `linear-gradient(90deg, ${colorFor(it)}0d, transparent 60%)` : undefined }}
     >
       <div className="flex items-start gap-2">
         <div className="text-sm font-medium text-gray-900 leading-snug flex-1">{it.title}</div>
         {owner && <Avatar person={owner} size={22} />}
       </div>
+      {it.tags?.length > 0 && <div className="mt-1.5"><TagChips ids={it.tags} small /></div>}
       {!compact && it.description_text && <div className="text-xs text-gray-500 mt-1 line-clamp-2">{it.description_text}</div>}
       {kr && (
         <div className="mt-2 inline-flex items-center gap-1 text-[11px] text-gray-600 bg-gray-100 rounded-md px-1.5 py-0.5 max-w-full">
@@ -147,7 +149,7 @@ function Kanban({ items }: { items: Initiative[] }) {
 
 // -------------------------------------------------------------- timeline
 function Timeline({ items }: { items: Initiative[] }) {
-  const { call, reload, openInitiative, person } = useStrategy()
+  const { call, reload, openInitiative, person, colorFor } = useStrategy()
   const [quarter, setQuarter] = useState(quarterOf())
   const wrap = useRef<HTMLDivElement>(null)
   const [dragState, setDragState] = useState<{ id: string; mode: 'move' | 'start' | 'end'; x0: number; start: string; end: string; dx: number } | null>(null)
@@ -204,7 +206,7 @@ function Timeline({ items }: { items: Initiative[] }) {
             <div className="h-10 border-b border-gray-100" />
             {dated.map(it => (
               <button key={it.id} onClick={() => openInitiative(it.id)} className="h-10 w-full flex items-center gap-2 px-3 border-b border-gray-50 text-left hover:bg-gray-50">
-                <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: STATUSES.find(s => s.key === it.status)!.color }} />
+                <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: colorFor(it) }} />
                 <span className="text-sm text-gray-800 truncate flex-1">{it.title}</span>
                 {person(it.owner) && <Avatar person={person(it.owner)} size={18} />}
               </button>
@@ -228,7 +230,7 @@ function Timeline({ items }: { items: Initiative[] }) {
                 if (dragState.mode === 'end') en = addDays(dragState.end, sh)
               }
               const left = col(s) * dayW, w = Math.max(dayW, (col(en) - col(s) + 1) * dayW)
-              const color = it.color || STATUSES.find(x => x.key === it.status)!.color
+              const color = colorFor(it)
               return (
                 <div key={it.id} className="h-10 border-b border-gray-50 relative">
                   <div
@@ -291,6 +293,7 @@ function ListView({ items }: { items: Initiative[] }) {
                 <button key={it.id} onClick={() => openInitiative(it.id)} className="w-full flex items-center gap-3 px-4 py-2.5 border-b border-gray-50 hover:bg-gray-50 text-left">
                   <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: p.color }} title={p.label} />
                   <span className="text-sm text-gray-900 flex-1 truncate">{it.title}</span>
+                  <TagChips ids={it.tags} small max={2} />
                   {it.checklist_total > 0 && <span className="text-xs text-gray-500 w-12 text-right">{it.checklist_done}/{it.checklist_total}</span>}
                   <span className={`text-xs w-16 text-right ${it.due_date && it.due_date < today && it.status !== 'done' ? 'text-red-600 font-medium' : 'text-gray-500'}`}>{fmtDate(it.due_date)}</span>
                   <span className="w-6">{person(it.owner) && <Avatar person={person(it.owner)} size={20} />}</span>
@@ -311,11 +314,12 @@ export default function Initiatives() {
     try { return (localStorage.getItem('strategy:view') as View) || 'kanban' } catch { return 'kanban' }
   })
   const [who, setWho] = useState<string>('all')
+  const [tag, setTag] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const setV = (v: View) => { setView(v); try { localStorage.setItem('strategy:view', v) } catch { /* ignore */ } }
 
   const items = useMemo(() => initiatives.filter(i =>
-    (who === 'all' || i.owner === who) && (!q || i.title.toLowerCase().includes(q.toLowerCase()))), [initiatives, who, q])
+    (who === 'all' || i.owner === who) && (!tag || (i.tags ?? []).includes(tag)) && (!q || i.title.toLowerCase().includes(q.toLowerCase()))), [initiatives, who, tag, q])
 
   return (
     <div className="flex flex-col h-full gap-4">
@@ -335,6 +339,7 @@ export default function Initiatives() {
             </button>
           ))}
         </div>
+        <div className="ml-1"><TagFilter value={tag} onChange={setTag} /></div>
         <div className="relative ml-auto">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
           <input value={q} onChange={e => setQ(e.target.value)} placeholder="Пошук" className="text-sm bg-gray-50 border border-gray-200 rounded-lg pl-8 pr-3 py-1.5 w-44 focus:outline-none focus:border-gray-400" />

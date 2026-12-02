@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { X, Trash2, Plus, Link2, FileText, PenTool, MessageSquare, LayoutList, Calendar, Target, GripVertical, ExternalLink } from 'lucide-react'
 import RichDescription from '@/components/RichDescription'
 import { sFetch, useLive } from '@/lib/strategy/client'
@@ -9,11 +9,12 @@ import { useStrategy } from './store'
 import { Avatar, InlineText, LinkChip, PersonSelect, inputCls, btnGhost, fmtDate, timeAgo } from './ui'
 import Chat from './Chat'
 import { DOC_TEMPLATES } from './templates'
+import { TagPicker } from './Tags'
 
 interface Full {
   initiative: {
     id: string; title: string; description_html: string | null; description_text: string | null; status: string; priority: string
-    owner: string | null; start_date: string | null; due_date: string | null; kr_id: string | null; color: string | null; created_at: string; created_by: string | null
+    owner: string | null; start_date: string | null; due_date: string | null; kr_id: string | null; color: string | null; tags: string[] | null; created_at: string; created_by: string | null
   }
   checklist: { id: string; text: string; done: boolean; owner: string | null; due_date: string | null; sort: number }[]
   links: { id: string; url: string; title: string | null }[]
@@ -34,8 +35,15 @@ export default function InitiativeDrawer({ id, onClose }: { id: string; onClose:
   const [newLink, setNewLink] = useState('')
   const [dragItem, setDragItem] = useState<string | null>(null)
 
+  // Every change bumps the generation; a load that started before the latest
+  // change is stale and must not undo what is already on screen
+  const gen = useRef(0)
   const load = useCallback(async () => {
-    try { setD(await sFetch<Full>(`initiative?id=${id}`)); setErr('') } catch (e) { setErr((e as Error).message) }
+    const g = gen.current
+    try {
+      const data = await sFetch<Full>(`initiative?id=${id}`)
+      if (g === gen.current) { setD(data); setErr('') }
+    } catch (e) { setErr((e as Error).message) }
   }, [id])
   useEffect(() => { load() }, [load])
   useLive(t => t === 'initiatives' || t === 'docs' || t === 'boards', load, 30_000)
@@ -52,11 +60,13 @@ export default function InitiativeDrawer({ id, onClose }: { id: string; onClose:
 
   async function patch(fields: Record<string, unknown>) {
     if (!d) return
+    gen.current++
     setD({ ...d, initiative: { ...d.initiative, ...fields } as Full['initiative'] })
     await call('initiatives', 'PATCH', { id, ...fields }, 'initiatives')
     reload(['initiatives'])
   }
   async function checklist(method: string, body: Record<string, unknown>) {
+    gen.current++
     // ticks and edits show at once; the server answer then confirms them
     if (method === 'PATCH') setD(cur => cur ? { ...cur, checklist: cur.checklist.map(c => c.id === body.id ? { ...c, ...body } as typeof c : c) } : cur)
     if (method === 'DELETE') setD(cur => cur ? { ...cur, checklist: cur.checklist.filter(c => c.id !== body.id) } : cur)
@@ -105,6 +115,7 @@ export default function InitiativeDrawer({ id, onClose }: { id: string; onClose:
 
         <div className="px-6 pt-5 flex-shrink-0">
           <InlineText value={it.title} onSave={t => t && patch({ title: t })} className="text-2xl font-bold text-gray-900 leading-tight" />
+          <div className="mt-2"><TagPicker value={it.tags ?? []} onChange={ids => patch({ tags: ids })} /></div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
             <label className="block">
               <span className="text-[11px] font-medium text-gray-400 uppercase tracking-wide">Відповідальний</span>

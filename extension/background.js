@@ -203,21 +203,27 @@ async function doAction(cfg, action) {
     if (action.kind === 'followup') {
       const tabId = await go(p.thread_url)
       await checkStop(tabId, sel)
+      // never twice: if this text is already in the conversation, it went
+      if (await call(tabId, 'alreadySent', sel, p.message)) {
+        await report({ ok: true })
+        await log('Фолоуап уже є в переписці — вдруге не надсилаю')
+        return
+      }
       const r = await call(tabId, 'sendReply', sel, p.message)
       if (!r.ok) throw new Error(r.error)
       submitted = true
       for (let i = 0; i < 10; i++) {
         await sleep(1500)
         const s = await call(tabId, 'replyState', sel, p.message)
-        if (s.warning) {
-          // Dribbble warns about contact details: never confirm it
-          await report({ ok: false, submitted: false, error: 'Dribbble попередив про контакти — не підтверджено, не надіслано' })
-          await log('Фолоуап зупинено: попередження про контакти', 'error')
-          return
-        }
         if (s.sent) {
           await report({ ok: true })
           await log('✅ Фолоуап надіслано')
+          return
+        }
+        if (s.warning && i >= 2) {
+          // a real warning on screen: Dribbble held the message back; nothing more is pressed
+          await report({ ok: false, submitted: true, error: 'Dribbble показав попередження про контакти — повідомлення не підтверджено' })
+          await log('Фолоуап: Dribbble показав попередження про контакти', 'error')
           return
         }
       }

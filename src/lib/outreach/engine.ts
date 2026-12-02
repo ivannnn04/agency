@@ -568,6 +568,7 @@ export async function sweepStale() {
 
 // Sends need the extension that knows Dribbble's "Respond to Brief" flow
 export const MIN_SEND_VERSION = '1.5.0'
+export const MIN_FOLLOWUP_VERSION = '1.6.0'
 const older = (v: string | undefined | null, min: string) => {
   const a = String(v ?? '0').split('.').map(Number), b = min.split('.').map(Number)
   for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0)
@@ -591,7 +592,9 @@ export async function takeAction(acc: Account, extVersion?: string) {
   const pending = (kinds: string[]) => supabaseAdmin.from('outreach_actions')
     .select('*').eq('account_id', acc.id).eq('status', 'pending').in('kind', kinds)
     .order('created_at', { ascending: true }).limit(1)
-  let { data: rows } = sendsAllowed ? await pending(['bid', 'followup']) : { data: [] as Record<string, unknown>[] }
+  // follow-ups need 1.6.0: older versions misread Dribbble's hidden contact warning
+  const followupsAllowed = !older(extVersion ?? acc.ext_version, MIN_FOLLOWUP_VERSION)
+  let { data: rows } = sendsAllowed ? await pending(followupsAllowed ? ['bid', 'followup'] : ['bid']) : { data: [] as Record<string, unknown>[] }
   if (!rows?.length) ({ data: rows } = await pending(['detail']))
   const a = rows?.[0]
   if (!a) return null
@@ -643,7 +646,9 @@ export async function recordResult(acc: Account, r: {
     return { ok: true }
   }
   if (!r.ok) {
-    const retry = r.submitted === false && (a.attempts ?? 1) < 3
+    // A follow-up is never retried by itself: a message that "failed" may
+    // still have reached the client, and a second one must not follow
+    const retry = r.submitted === false && a.kind !== 'followup' && (a.attempts ?? 1) < 3
     await supabaseAdmin.from('outreach_actions').update({
       status: retry ? 'pending' : 'failed', error: (r.error ?? 'error').slice(0, 500), taken_at: null,
     }).eq('id', a.id)
@@ -654,7 +659,10 @@ export async function recordResult(acc: Account, r: {
       await notify(`❌ <b>Не надіслано</b> — ${accLabel(acc)}\n${job ? jobHead(job) : ''}\nПричина: ${esc(r.error ?? 'невідомо')}` +
         (r.submitted !== false ? '\nМожливо, форма все ж пішла — перевір на майданчику.' : ''))
     } else if (!retry && a.kind === 'followup') {
-      await notify(`❌ Фолоуап не надіслано — ${accLabel(acc)}: ${esc(r.error ?? 'невідомо')}`)
+      // stop this client's sequence: no new follow-up is planned for them
+      if (a.proposal_id) await supabaseAdmin.from('outreach_proposals').update({ next_followup_at: null }).eq('id', a.proposal_id)
+      const { data: p } = a.proposal_id ? await supabaseAdmin.from('outreach_proposals').select('job_title, thread_url').eq('id', a.proposal_id).maybeSingle() : { data: null }
+      await notify(`❌ Фолоуап не підтверджено — ${accLabel(acc)}: ${esc(r.error ?? 'невідомо')}\n${p ? `${esc(p.job_title ?? '')}\n${esc(p.thread_url ?? '')}\n` : ''}Фолоуапи цьому клієнту зупинено. Перевір переписку: можливо, повідомлення все ж пішло.`)
     } else if (!retry && a.kind === 'detail' && a.job_id) {
       await setJob(a.job_id, { status: 'new' })
     }
@@ -747,6 +755,14 @@ export async function planFollowups(timeBudgetMs = 60_000) {
     perAccount.add(acc.id)
 
     const stage = p.followup_stage + 1
+    // a follow-up of this stage already went out (or was tried): never again
+    const { count: tried } = await supabaseAdmin.from('outreach_actions').select('id', { count: 'exact', head: true })
+      .eq('proposal_id', p.id).eq('kind', 'followup').in('status', ['done', 'failed', 'taken', 'pending'])
+    if ((tried ?? 0) >= stage) {
+      await supabaseAdmin.from('outreach_proposals').update({ next_followup_at: null }).eq('id', p.id)
+      perAccount.delete(acc.id)
+      continue
+    }
     const job = p.job_id ? await getJob(p.job_id) : null
     const firstName = firstNameOf(p.client_name)
     if (!platformUrl(acc.platform, p.thread_url)) continue

@@ -350,14 +350,23 @@
     return { ok: true }
   }
 
+  // Is this message already in the conversation (sent by us)? Checked first:
+  // a message that is there counts as sent, whatever else is on the page
+  function alreadySent(sel, message) {
+    const want = message.replace(/\s+/g, ' ').trim().slice(0, 60)
+    return [...document.querySelectorAll(sel.thread_message)]
+      .filter(el => el.classList.contains(sel.thread_us_mod))
+      .some(el => (el.querySelector(sel.thread_text)?.innerText || '').replace(/\s+/g, ' ').trim().startsWith(want))
+  }
+
   function replyState(sel, message) {
-    if (sel.contact_warning && document.querySelector(sel.contact_warning)) {
-      return { warning: true }
-    }
-    const last = [...document.querySelectorAll(sel.thread_message)].filter(el => el.classList.contains(sel.thread_us_mod)).pop()
-    const lastText = (last?.querySelector(sel.thread_text)?.innerText || '').replace(/\s+/g, ' ').trim()
-    const want = message.replace(/\s+/g, ' ').trim()
-    return { sent: !!lastText && (lastText === want || lastText.startsWith(want.slice(0, 60))) }
+    if (alreadySent(sel, message)) return { sent: true }
+    // Dribbble keeps its contact-details warning in the page, hidden; only a
+    // warning that is actually on screen counts
+    const warn = sel.contact_warning
+      ? [...document.querySelectorAll(sel.contact_warning)].find(el => visible(el) && !el.closest('[hidden]'))
+      : null
+    return { sent: false, warning: !!warn }
   }
 
   function snapshot() {
@@ -367,5 +376,5 @@
     return { url: location.href, html: '<!doctype html>\n' + clone.outerHTML }
   }
 
-  window.__gx = { detectStop, parseBoard, readCredits, parseDetail, prepareIntro, postIntro, cardState, parseInbox, parseThread, sendReply, replyState, snapshot }
+  window.__gx = { detectStop, parseBoard, readCredits, parseDetail, prepareIntro, postIntro, cardState, alreadySent, parseInbox, parseThread, sendReply, replyState, snapshot }
 })()

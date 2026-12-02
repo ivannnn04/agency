@@ -52,6 +52,9 @@ const EVENT = {
   url: (x: unknown) => (x === null || x === '' ? null : typeof x === 'string' && /^https?:\/\/\S+$/i.test(x.trim()) ? x.trim().slice(0, 2000) : undefined),
 }
 
+// The "tags" column arrives with strategy_tags_migration.sql
+const noTagsColumn = (e: { message?: string; code?: string } | null) => !!e && (e.code === '42703' || e.code === 'PGRST204' || /tags/.test(e.message ?? ''))
+
 async function list<T>(p: PromiseLike<{ data: T[] | null; error: { message?: string; code?: string } | null }>) {
   const { data, error } = await p
   return { data: data ?? [], error }
@@ -95,9 +98,10 @@ const handlers: Record<string, Partial<Record<string, Handler>>> = {
   // ------------------------------------------------------ initiatives
   initiatives: {
     GET: async () => {
-      const { data, error } = await list(db.from('strategy_initiatives')
-        .select('id, title, description_text, status, priority, owner, start_date, due_date, kr_id, color, tags, sort, created_at, updated_at')
-        .order('sort').order('created_at'))
+      const cols = 'id, title, description_text, status, priority, owner, start_date, due_date, kr_id, color, sort, created_at, updated_at'
+      let { data, error } = await list<Record<string, unknown>>(db.from('strategy_initiatives').select(`${cols}, tags`).order('sort').order('created_at'))
+      // before strategy_tags_migration.sql there is no "tags" column: work without it
+      if (noTagsColumn(error)) ({ data, error } = await list<Record<string, unknown>>(db.from('strategy_initiatives').select(cols).order('sort').order('created_at')))
       if (error) return dbError(error)!
       const ids = data.map(i => i.id as string)
       const [cl, ln, ms, dc, bd] = ids.length ? await Promise.all([
@@ -530,8 +534,14 @@ const handlers: Record<string, Partial<Record<string, Handler>>> = {
       if (!from || !to) return bad('Потрібні from і to')
       const [ev, inits, steps] = await Promise.all([
         db.from('strategy_events').select('*').lte('start_date', to).gte('end_date', from).order('start_date').order('start_time'),
-        db.from('strategy_initiatives').select('id, title, status, owner, start_date, due_date, color, priority, tags')
-          .or(`and(due_date.gte.${from},due_date.lte.${to}),and(start_date.gte.${from},start_date.lte.${to})`),
+        // everything that touches the range: start → deadline overlaps it,
+        // or only one of the two dates is set and falls inside
+        (async () => {
+          const range = `and(start_date.lte.${to},due_date.gte.${from}),and(start_date.is.null,due_date.gte.${from},due_date.lte.${to}),and(due_date.is.null,start_date.gte.${from},start_date.lte.${to})`
+          const cols = 'id, title, status, owner, start_date, due_date, color, priority'
+          const r = await db.from('strategy_initiatives').select(`${cols}, tags`).or(range)
+          return noTagsColumn(r.error) ? db.from('strategy_initiatives').select(cols).or(range) : r
+        })(),
         db.from('strategy_checklist').select('id, initiative_id, text, done, owner, due_date').gte('due_date', from).lte('due_date', to),
       ])
       if (ev.error) return dbError(ev.error)!

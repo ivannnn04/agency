@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { X, Trash2, Plus, Link2, FileText, PenTool, MessageSquare, LayoutList, Calendar, Target, GripVertical, ExternalLink } from 'lucide-react'
+import { X, Trash2, Plus, Link2, FileText, PenTool, MessageSquare, LayoutList, Calendar, Target, GripVertical, ExternalLink, Check } from 'lucide-react'
 import RichDescription from '@/components/RichDescription'
 import { sFetch, useLive } from '@/lib/strategy/client'
 import { STATUSES, PRIORITIES } from '@/lib/strategy/shared'
@@ -58,11 +58,27 @@ export default function InitiativeDrawer({ id, onClose }: { id: string; onClose:
     return () => window.removeEventListener('keydown', k)
   }, [onClose])
 
+  // Every change is sent at once; the «Зберегти» button finishes what is still
+  // being typed, waits for all of it to reach the server and closes
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const pending = useRef(new Set<Promise<unknown>>())
+  const failed = useRef(false)
+  function track<T>(p: Promise<T>) {
+    pending.current.add(p)
+    p.catch(() => { failed.current = true }).finally(() => pending.current.delete(p))
+    return p
+  }
   async function patch(fields: Record<string, unknown>) {
     if (!d) return
     gen.current++
-    setD({ ...d, initiative: { ...d.initiative, ...fields } as Full['initiative'] })
-    await call('initiatives', 'PATCH', { id, ...fields }, 'initiatives')
+    setD(cur => cur ? { ...cur, initiative: { ...cur.initiative, ...fields } as Full['initiative'] } : cur)
+    setSaveState('saving')
+    try {
+      await track(call('initiatives', 'PATCH', { id, ...fields }, 'initiatives'))
+      setSaveState('saved')
+    } catch (e) {
+      setSaveState('error'); setErr((e as Error).message)
+    }
     reload(['initiatives'])
   }
   async function checklist(method: string, body: Record<string, unknown>) {
@@ -70,7 +86,35 @@ export default function InitiativeDrawer({ id, onClose }: { id: string; onClose:
     // ticks and edits show at once; the server answer then confirms them
     if (method === 'PATCH') setD(cur => cur ? { ...cur, checklist: cur.checklist.map(c => c.id === body.id ? { ...c, ...body } as typeof c : c) } : cur)
     if (method === 'DELETE') setD(cur => cur ? { ...cur, checklist: cur.checklist.filter(c => c.id !== body.id) } : cur)
-    try { await call('checklist', method, body, 'initiatives') } finally { await load(); reload(['initiatives']) }
+    try { await track(call('checklist', method, body, 'initiatives')) } finally { await load(); reload(['initiatives']) }
+  }
+  async function addSteps(text: string) {
+    const lines = text.split('\n').map(x => x.replace(/^[-•*\d.)\s[\]x]+/i, '').trim()).filter(Boolean)
+    if (!lines.length || !d) return
+    setNewItem('')
+    gen.current++
+    const base = (d.checklist.at(-1)?.sort ?? Date.now()) + 1
+    for (const [n, line] of lines.entries()) await track(call('checklist', 'POST', { initiative_id: id, text: line, sort: base + n }))
+    await load(); reload(['initiatives'])
+  }
+  async function addLink(raw: string) {
+    const url = raw.trim()
+    if (!url) return
+    try { await track(call('links', 'POST', { initiative_id: id, url }, 'initiatives')); setNewLink(''); await load(); reload(['initiatives']) } catch (x) { setErr((x as Error).message); setSaveState('error') }
+  }
+  async function saveAndClose() {
+    failed.current = false
+    setSaveState('saving')
+    // the title and the description save when they lose focus
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    await new Promise(r => setTimeout(r, 80))
+    if (newItem.trim()) track(addSteps(newItem))
+    if (newLink.trim()) track(addLink(newLink))
+    while (pending.current.size) await Promise.allSettled([...pending.current])
+    await reload(['initiatives'])
+    if (failed.current) { setSaveState('error'); return }
+    setSaveState('saved')
+    onClose()
   }
 
   if (!d) {
@@ -110,6 +154,12 @@ export default function InitiativeDrawer({ id, onClose }: { id: string; onClose:
             onClick={async () => { if (!confirm(`Видалити «${it.title}»? Обговорення і чекліст теж зникнуть.`)) return; await call('initiatives', 'DELETE', { id }, 'initiatives'); await reload(['initiatives']); onClose() }}
             className="p-2 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50" title="Видалити"
           ><Trash2 size={16} /></button>
+          <span className={`text-xs mr-1 ${saveState === 'error' ? 'text-red-600' : 'text-gray-400'}`} title={saveState === 'error' ? err : ''}>
+            {saveState === 'saving' ? 'Зберігаю…' : saveState === 'error' ? `Не збережено: ${err}`.slice(0, 60) : saveState === 'saved' ? 'Збережено ✓' : ''}
+          </span>
+          <button onClick={saveAndClose} disabled={saveState === 'saving'} className="inline-flex items-center gap-1.5 text-sm font-medium bg-gray-900 text-white rounded-lg px-3.5 py-1.5 hover:opacity-90 disabled:opacity-60">
+            <Check size={15} />Зберегти
+          </button>
           <button onClick={onClose} className="p-2 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100"><X size={18} /></button>
         </div>
 
@@ -204,18 +254,7 @@ export default function InitiativeDrawer({ id, onClose }: { id: string; onClose:
                     </div>
                   ))}
                 </div>
-                <form
-                  className="flex items-center gap-2 mt-2"
-                  onSubmit={async e => {
-                    e.preventDefault()
-                    const lines = newItem.split('\n').map(s => s.replace(/^[-•*\d.)\s[\]x]+/i, '').trim()).filter(Boolean)
-                    if (!lines.length) return
-                    setNewItem('')
-                    const base = (d.checklist.at(-1)?.sort ?? Date.now()) + 1
-                    for (const [n, text] of lines.entries()) await call('checklist', 'POST', { initiative_id: id, text, sort: base + n })
-                    await load(); reload(['initiatives'])
-                  }}
-                >
+                <form className="flex items-center gap-2 mt-2" onSubmit={e => { e.preventDefault(); addSteps(newItem) }}>
                   <Plus size={15} className="text-gray-400 ml-1" />
                   <input
                     value={newItem} onChange={e => setNewItem(e.target.value)}
@@ -233,15 +272,7 @@ export default function InitiativeDrawer({ id, onClose }: { id: string; onClose:
                     <LinkChip key={l.id} url={l.url} title={l.title} onRemove={async () => { await call('links', 'DELETE', { id: l.id }, 'initiatives'); await load(); reload(['initiatives']) }} />
                   ))}
                 </div>
-                <form
-                  className="flex items-center gap-2 mt-2"
-                  onSubmit={async e => {
-                    e.preventDefault()
-                    const url = newLink.trim()
-                    if (!url) return
-                    try { await call('links', 'POST', { initiative_id: id, url }, 'initiatives'); setNewLink(''); await load(); reload(['initiatives']) } catch (x) { alert((x as Error).message) }
-                  }}
-                >
+                <form className="flex items-center gap-2 mt-2" onSubmit={e => { e.preventDefault(); addLink(newLink) }}>
                   <Link2 size={15} className="text-gray-400 ml-1" />
                   <input value={newLink} onChange={e => setNewLink(e.target.value)} placeholder="Встав посилання на Google Таблицю чи будь-що і натисни Enter" className="flex-1 text-sm bg-transparent focus:outline-none placeholder:text-gray-400 py-1" />
                 </form>

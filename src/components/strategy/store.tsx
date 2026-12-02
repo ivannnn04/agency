@@ -54,7 +54,7 @@ interface Store {
   goto: (tab: Tab, opts?: { docId?: string; boardId?: string }) => void
 }
 
-export type Tab = 'overview' | 'okr' | 'kpi' | 'initiatives' | 'chat' | 'docs' | 'boards' | 'access'
+export type Tab = 'overview' | 'okr' | 'kpi' | 'initiatives' | 'calendar' | 'chat' | 'docs' | 'boards' | 'access'
 
 const Ctx = createContext<Store | null>(null)
 export const useStrategy = () => {

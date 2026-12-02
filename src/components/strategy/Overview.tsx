@@ -1,12 +1,13 @@
 'use client'
 
-import { Flame, Target, Gauge, Zap, Lightbulb, Hourglass, MessageSquare, Plus, ArrowRight, PenTool, FileText } from 'lucide-react'
+import { Flame, Target, Gauge, Zap, Lightbulb, Hourglass, MessageSquare, Plus, ArrowRight, PenTool, FileText, CalendarDays } from 'lucide-react'
 import { krProgress, quarterElapsed, quarterLabel, STATUSES } from '@/lib/strategy/shared'
 import { useStrategy, type Initiative } from './store'
 import { Progress, todayIso, fmtDate, Avatar, daysBetween } from './ui'
 import { KpiTile } from './Kpi'
 import { paceColor } from './Okr'
 import { useCreateInitiative } from './Initiatives'
+import { Upcoming } from './Calendar'
 
 function Row({ it, note, tone }: { it: Initiative; note?: string; tone?: 'red' | 'amber' }) {
   const { openInitiative, person } = useStrategy()
@@ -107,6 +108,10 @@ export default function Overview({ quarter }: { quarter: string }) {
           <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">{kpis.kpis.slice(0, 4).map(k => <KpiTile key={k.id} k={k} onOpen={() => goto('kpi')} />)}</div>
         </div>
       )}
+
+      <Card icon={<CalendarDays size={16} />} title="Найближчі 7 днів" action={<button onClick={() => goto('calendar')} className="text-xs text-gray-500 hover:text-gray-900 inline-flex items-center gap-1">Календар<ArrowRight size={12} /></button>}>
+        <Upcoming />
+      </Card>
 
       <div className="grid lg:grid-cols-3 gap-3">
         <Card icon={<Flame size={16} />} title="Горить" count={overdue.length + soon.length}>

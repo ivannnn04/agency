@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { X, FileSpreadsheet, FileText, Presentation, Shapes, Link2, HardDrive, ClipboardList, Video, Palette, StickyNote } from 'lucide-react'
 import { linkKind } from '@/lib/strategy/shared'
+import { useStrategy } from './store'
 
 export interface Person { key: string; name: string; color: string; avatar_url: string | null }
 
@@ -26,14 +27,20 @@ export function Avatar({ person, size = 24, ring }: { person?: Person | null; si
 export function PersonSelect({ people, value, onChange, allowNone = true, className = '' }: {
   people: Person[]; value: string | null | undefined; onChange: (v: string | null) => void; allowNone?: boolean; className?: string
 }) {
+  const { me, goto, openInitiative } = useStrategy()
   return (
     <select
       value={value ?? ''}
-      onChange={e => onChange(e.target.value || null)}
+      onChange={e => {
+        // only people with access can be assigned: the admin opens the door here
+        if (e.target.value === '__access') { openInitiative(null); goto('access'); return }
+        onChange(e.target.value || null)
+      }}
       className={`text-sm bg-gray-50 border border-gray-200 rounded-lg px-2 py-1.5 text-gray-700 focus:outline-none focus:border-gray-400 ${className}`}
     >
       {allowNone && <option value="">Без відповідального</option>}
       {people.map(p => <option key={p.key} value={p.key}>{p.name}</option>)}
+      {me?.isAdmin && <option value="__access">＋ Дати доступ людині з команди…</option>}
     </select>
   )
 }

@@ -173,6 +173,27 @@ create table if not exists strategy_reads (
   primary key (person, scope)
 );
 
+-- Календар: події (маркетинг, заходи, зустрічі, запуски…). Дедлайни
+-- ініціатив і кроків чекліста календар бере з їхніх таблиць.
+create table if not exists strategy_events (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  description text,
+  kind text not null default 'other' check (kind in ('marketing', 'content', 'event', 'meeting', 'launch', 'deadline', 'other')),
+  start_date date not null,
+  end_date date not null,
+  start_time text,                        -- 'HH:MM'; порожньо — на весь день
+  owner text,
+  initiative_id uuid references strategy_initiatives(id) on delete set null,
+  url text,
+  created_by text,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now(),
+  check (end_date >= start_date)
+);
+create index if not exists strategy_events_range_idx on strategy_events (start_date, end_date);
+alter table strategy_events enable row level security;
+
 -- Закрито для браузера: RLS без політик (доступ тільки сервером)
 do $$
 declare t text;
@@ -180,7 +201,7 @@ begin
   foreach t in array array[
     'strategy_members', 'strategy_objectives', 'strategy_key_results', 'strategy_kr_checkins',
     'strategy_kpis', 'strategy_kpi_values', 'strategy_initiatives', 'strategy_checklist',
-    'strategy_docs', 'strategy_boards', 'strategy_links', 'strategy_messages', 'strategy_reads'
+    'strategy_docs', 'strategy_boards', 'strategy_links', 'strategy_messages', 'strategy_reads', 'strategy_events'
   ] loop
     execute format('alter table %I enable row level security', t);
   end loop;

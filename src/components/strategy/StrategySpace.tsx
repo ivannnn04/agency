@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { LayoutDashboard, Target, Gauge, Columns3, MessageSquare, FileText, PenTool, ShieldCheck, Compass, ArrowLeft, AlertTriangle } from 'lucide-react'
+import { LayoutDashboard, Target, Gauge, Columns3, MessageSquare, FileText, PenTool, ShieldCheck, Compass, ArrowLeft, AlertTriangle, CalendarDays } from 'lucide-react'
 import { quarterOf } from '@/lib/strategy/shared'
 import { StrategyProvider, useStrategy, type Tab } from './store'
 import { Avatar } from './ui'
@@ -13,6 +13,7 @@ import Chat from './Chat'
 import Docs from './Docs'
 import Boards from './Boards'
 import Access from './Access'
+import Calendar from './Calendar'
 import InitiativeDrawer from './InitiativeDrawer'
 
 // «Стратегія»: the shared planning space of the admin and the people he lets
@@ -22,6 +23,7 @@ import InitiativeDrawer from './InitiativeDrawer'
 const TABS: { key: Tab; label: string; icon: typeof Target; admin?: boolean }[] = [
   { key: 'overview', label: 'Огляд', icon: LayoutDashboard },
   { key: 'initiatives', label: 'Ініціативи', icon: Columns3 },
+  { key: 'calendar', label: 'Календар', icon: CalendarDays },
   { key: 'okr', label: 'OKR', icon: Target },
   { key: 'kpi', label: 'KPI', icon: Gauge },
   { key: 'chat', label: 'Чат', icon: MessageSquare },
@@ -50,7 +52,7 @@ function Shell({ tab, setTab, open, clearOpen, backHref }: {
       </div>
     )
   }
-  const full = tab === 'chat' || tab === 'docs' || tab === 'boards' || tab === 'initiatives'
+  const full = tab === 'chat' || tab === 'docs' || tab === 'boards' || tab === 'initiatives' || tab === 'calendar'
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-gray-50">
@@ -80,6 +82,7 @@ function Shell({ tab, setTab, open, clearOpen, backHref }: {
           {tab === 'okr' && <Okr quarter={quarter} setQuarter={setQuarter} />}
           {tab === 'kpi' && <Kpi />}
           {tab === 'initiatives' && <Initiatives />}
+          {tab === 'calendar' && <Calendar />}
           {tab === 'chat' && <Chat />}
           {tab === 'docs' && <Docs openId={open.docId} onOpened={clearOpen} />}
           {tab === 'boards' && <Boards openId={open.boardId} onOpened={clearOpen} />}

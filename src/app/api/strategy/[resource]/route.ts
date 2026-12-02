@@ -41,6 +41,13 @@ const INITIATIVE = {
   color: (x: unknown) => optStr(x, 16), sort: optNum,
 }
 
+const EVENT = {
+  description: (x: unknown) => optStr(x, 4000), kind: oneOf(['marketing', 'content', 'event', 'meeting', 'launch', 'deadline', 'other']),
+  start_time: (x: unknown) => (x === null || x === '' ? null : typeof x === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x) ? x : undefined),
+  owner: (x: unknown) => optStr(x, 64), initiative_id: (x: unknown) => (x === null ? null : isUuid(x) ? x : undefined),
+  url: (x: unknown) => (x === null || x === '' ? null : typeof x === 'string' && /^https?:\/\/\S+$/i.test(x.trim()) ? x.trim().slice(0, 2000) : undefined),
+}
+
 async function list<T>(p: PromiseLike<{ data: T[] | null; error: { message?: string; code?: string } | null }>) {
   const { data, error } = await p
   return { data: data ?? [], error }
@@ -464,6 +471,58 @@ const handlers: Record<string, Partial<Record<string, Handler>>> = {
     DELETE: async ({ body }) => {
       if (!isUuid(body.id)) return bad('Немає id')
       const { error } = await db.from('strategy_docs').delete().eq('id', body.id)
+      return dbError(error) ?? ok()
+    },
+  },
+
+  // -------------------------------------------------------- calendar
+  // ?from=YYYY-MM-DD&to=YYYY-MM-DD — events that touch the range, plus the
+  // initiative deadlines and checklist steps due in it
+  events: {
+    GET: async ({ q }) => {
+      const from = optDate(q.get('from')), to = optDate(q.get('to'))
+      if (!from || !to) return bad('Потрібні from і to')
+      const [ev, inits, steps] = await Promise.all([
+        db.from('strategy_events').select('*').lte('start_date', to).gte('end_date', from).order('start_date').order('start_time'),
+        db.from('strategy_initiatives').select('id, title, status, owner, start_date, due_date, color, priority')
+          .or(`and(due_date.gte.${from},due_date.lte.${to}),and(start_date.gte.${from},start_date.lte.${to})`),
+        db.from('strategy_checklist').select('id, initiative_id, text, done, owner, due_date').gte('due_date', from).lte('due_date', to),
+      ])
+      if (ev.error) return dbError(ev.error)!
+      const titles = new Map<string, string>()
+      const stepInits = [...new Set((steps.data ?? []).map(x => x.initiative_id as string))]
+      if (stepInits.length) {
+        const { data } = await db.from('strategy_initiatives').select('id, title').in('id', stepInits)
+        for (const r of data ?? []) titles.set(r.id as string, r.title as string)
+      }
+      return ok({
+        events: ev.data ?? [],
+        initiatives: inits.data ?? [],
+        steps: (steps.data ?? []).map(x => ({ ...x, initiative_title: titles.get(x.initiative_id as string) ?? '' })),
+      })
+    },
+    POST: async ({ v, body }) => {
+      const title = str(body.title, 300)
+      const start_date = optDate(body.start_date)
+      if (!title || !start_date) return bad('Потрібні назва і дата')
+      const end_date = optDate(body.end_date) || start_date
+      if (end_date < start_date) return bad('Кінець раніше за початок')
+      const { data, error } = await db.from('strategy_events').insert({
+        title, start_date, end_date, ...fields(body, EVENT), created_by: v.key, owner: optStr(body.owner, 64) ?? v.key,
+      }).select().single()
+      return dbError(error) ?? ok({ event: data })
+    },
+    PATCH: async ({ body }) => {
+      if (!isUuid(body.id)) return bad('Немає id')
+      const row = fields(body, { ...EVENT, title: (x: unknown) => str(x, 300) || undefined, start_date: optDate, end_date: optDate })
+      if (row.start_date === null || row.end_date === null) return bad('Дата обовʼязкова')
+      if (row.start_date && row.end_date && row.end_date < row.start_date) return bad('Кінець раніше за початок')
+      const { data, error } = await db.from('strategy_events').update({ ...row, updated_at: now() }).eq('id', body.id).select().single()
+      return dbError(error) ?? ok({ event: data })
+    },
+    DELETE: async ({ body }) => {
+      if (!isUuid(body.id)) return bad('Немає id')
+      const { error } = await db.from('strategy_events').delete().eq('id', body.id)
       return dbError(error) ?? ok()
     },
   },

@@ -26,7 +26,7 @@ export async function sFetch<T = unknown>(path: string, init: { method?: string;
 // Live updates. After a change the page sends a short "what changed" signal on
 // a broadcast channel; the others reload that part through the API. The signal
 // carries no content, so nothing private travels through it.
-export type Topic = 'initiatives' | 'okr' | 'kpi' | 'chat' | 'docs' | 'boards' | `board:${string}` | `doc:${string}`
+export type Topic = 'initiatives' | 'okr' | 'kpi' | 'chat' | 'docs' | 'boards' | 'calendar' | `board:${string}` | `doc:${string}`
 
 type Listener = (topic: Topic, from: string) => void
 const listeners = new Set<Listener>()

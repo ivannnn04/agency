@@ -369,6 +369,52 @@
     return { sent: false, warning: !!warn }
   }
 
+  // ---- who is logged in in this Chrome profile ---------------------------
+  // Dribbble writes the visitor into Dribbble.JsConfig (an inline script) and
+  // marks the body "logged-in"; the avatar in the site navigation links to the
+  // profile. Only the navigation is looked at, never cards or messages, where
+  // other people's avatars are.
+  const NOT_PROFILE = /^(shots|designers|jobs|projects?|browse-project-briefs|messages|account|session|signups?|search|tags|stories|learn|pro|hiring|instantmatch|following|likes|uploads|teams|settings|notifications|joblist|galleries|onboarding|assets|creative-cloud)$/i
+  function whoami() {
+    let handle = null
+    let loggedIn = document.body ? document.body.classList.contains('logged-in') : null
+    for (const s of document.querySelectorAll('script:not([src])')) {
+      const t = s.textContent || ''
+      const i = t.indexOf('JsConfig')
+      if (i < 0 || t.indexOf('user:', i) < 0) continue
+      const m = /user:\s*(\{[^\n]*?\})\s*,\s*(\n|hiringProfile)/.exec(t.slice(i, i + 20000))
+      if (!m) continue
+      try {
+        const u = JSON.parse(m[1])
+        if (typeof u.isLoggedIn === 'boolean') loggedIn = u.isLoggedIn
+        const v = u.username || u.userName || u.login || u.slug
+        if (typeof v === 'string' && v) handle = v
+      } catch { /* not plain JSON: fall back to the navigation */ }
+      break
+    }
+    if (!handle) {
+      const nav = 'header, nav, .site-nav, [class*="site-nav"], [class*="SiteNav"], [class*="Navigation"]'
+      const onBehance = /behance\.net$/.test(location.hostname)
+      for (const root of document.querySelectorAll(nav)) {
+        const links = [...root.querySelectorAll('a[href]')].filter(a =>
+          /avatar|profile/i.test(a.className + ' ' + (a.getAttribute('aria-label') || '')) ||
+          a.querySelector('img[class*="avatar" i], img[alt*="avatar" i], [class*="avatar" i]'))
+        for (const a of links) {
+          let u
+          try { u = new URL(a.getAttribute('href'), location.origin) } catch { continue }
+          if (u.hostname.replace(/^www\./, '') !== location.hostname.replace(/^www\./, '')) continue
+          const seg = u.pathname.split('/').filter(Boolean)
+          if (seg.length !== 1 || NOT_PROFILE.test(seg[0])) continue
+          if (onBehance && /^(search|joblist|galleries|hire|pro|assets)$/i.test(seg[0])) continue
+          handle = seg[0]
+          break
+        }
+        if (handle) break
+      }
+    }
+    return { logged_in: loggedIn, handle: handle ? String(handle).slice(0, 60) : null }
+  }
+
   function snapshot() {
     const clone = document.documentElement.cloneNode(true)
     clone.querySelectorAll('script, noscript, iframe, svg, img, video, link[rel="preload"]').forEach(n => n.remove())
@@ -376,5 +422,5 @@
     return { url: location.href, html: '<!doctype html>\n' + clone.outerHTML }
   }
 
-  window.__gx = { detectStop, parseBoard, readCredits, parseDetail, prepareIntro, postIntro, cardState, alreadySent, parseInbox, parseThread, sendReply, replyState, snapshot }
+  window.__gx = { whoami, detectStop, parseBoard, readCredits, parseDetail, prepareIntro, postIntro, cardState, alreadySent, parseInbox, parseThread, sendReply, replyState, snapshot }
 })()

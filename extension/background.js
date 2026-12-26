@@ -32,10 +32,14 @@ async function log(line, level = 'info') {
 async function api(path, body = {}) {
   const server = (await get('server')) || DEFAULT_SERVER
   const token = await get('token')
+  // who is logged in in this Chrome profile, as the last platform page showed:
+  // the server pauses the account if the login changed or another profile uses it
+  const who = await get('who')
+  const fresh = who && who.handle && Date.now() - (who.t || 0) < 6 * 3600_000
   const res = await fetch(`${server}/api/outreach/ext/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ version: VERSION, ...body }),
+    body: JSON.stringify({ version: VERSION, ...(fresh ? { who: { handle: who.handle, logged_in: who.logged_in } } : {}), ...body }),
     signal: AbortSignal.timeout(60_000),
   })
   const data = await res.json().catch(() => ({}))
@@ -82,6 +86,15 @@ async function go(url) {
   if (!ALLOWED.test(t.url || '')) throw new Error(`сторінка перекинула на ${t.url}`)
   await human(2500, 5000)   // let the page render like a person waiting
   await chrome.scripting.executeScript({ target: { tabId }, files: ['page.js'] })
+  try {
+    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: () => window.__gx?.whoami?.() || null })
+    const w = res?.result
+    if (w && w.handle) {
+      const prev = await get('who')
+      if (prev?.handle && prev.handle.toLowerCase() !== w.handle.toLowerCase()) await log(`Увага: у цьому Chrome тепер увійдено як @${w.handle} (було @${prev.handle})`, 'error')
+      await set('who', { handle: w.handle, logged_in: w.logged_in, t: Date.now() })
+    }
+  } catch { /* a page without the helper: nothing to report */ }
   return tabId
 }
 

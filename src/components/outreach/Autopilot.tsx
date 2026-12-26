@@ -14,6 +14,11 @@ interface Account {
   voice: 'we' | 'i'; status: 'active' | 'paused'; pause_reason: string | null; paused_until: string | null
   auto_send: boolean; daily_limit: number; followup_daily_limit: number; min_credits: number; credits: number | null
   test_passed: boolean; ext_version: string | null; last_seen_at: string | null; last_scan_at: string | null; paired: boolean
+  specialties?: string[] | null; seen_handle?: string | null; seen_handle_at?: string | null
+}
+interface AccStats {
+  sent: number; sent_7d: number; replied: number; won: number; reply_rate: number; revenue: number; bids_24h: number; queued: number
+  categories: { key: string; label: string; sent: number; replied: number }[]
 }
 interface Job {
   id: string; platform: string; url: string | null; title: string | null; brief: string | null; budget_text: string | null
@@ -37,6 +42,8 @@ interface Overview {
   usage: { purpose: string; model: string; input_tokens: number | null; output_tokens: number | null; ok: boolean }[]
   telegram: { token: boolean; admin: boolean; secret: boolean }; anthropic: boolean
   services: { key: string; label: string }[]
+  categories?: { key: string; label: string }[]
+  stats?: Record<string, AccStats>
 }
 
 const TABS = [
@@ -258,11 +265,56 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
     try { await admin({ op: 'account_update', id, ...patch }); reload() } catch (e) { setErr((e as Error).message) }
   }
 
+  const stats = ov.stats ?? {}
+  const cats = ov.categories ?? []
+  const pct = (x: number) => `${Math.round(x * 100)}%`
+
   return (
     <div className="flex flex-col gap-3">
       {err && <p className="text-xs text-red-500">{err}</p>}
+      {ov.accounts.length > 0 && (
+        <div className="bg-white rounded-2xl border border-gray-100 overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-[11px] text-gray-400 text-left">
+                <th className="px-3 py-2 font-medium">Акаунт · 30 днів</th>
+                <th className="px-3 py-2 font-medium text-right">Подано</th>
+                <th className="px-3 py-2 font-medium text-right">Відповіли</th>
+                <th className="px-3 py-2 font-medium text-right">%</th>
+                <th className="px-3 py-2 font-medium text-right">Виграно</th>
+                <th className="px-3 py-2 font-medium text-right">Сума</th>
+                <th className="px-3 py-2 font-medium text-right">За добу / стеля</th>
+                <th className="px-3 py-2 font-medium">Вхід у браузері</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ov.accounts.slice().sort((x, y) => (stats[y.id]?.sent ?? 0) - (stats[x.id]?.sent ?? 0)).map(a => {
+                const st = stats[a.id]
+                return (
+                  <tr key={a.id} className="border-t border-gray-50">
+                    <td className="px-3 py-2 text-gray-800 whitespace-nowrap">{a.platform === 'dribbble' ? 'Dribbble' : 'Behance'} · <b>{a.handle}</b>{a.owner_name ? <span className="text-gray-400"> · {a.owner_name}</span> : null}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{st?.sent ?? 0}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{st?.replied ?? 0}</td>
+                    <td className="px-3 py-2 text-right tabular-nums font-semibold">{st?.sent ? pct(st.reply_rate) : '—'}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{st?.won ?? 0}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{st?.revenue ? `$${Math.round(st.revenue).toLocaleString('en-US')}` : '—'}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{st?.bids_24h ?? 0} / {a.daily_limit}</td>
+                    <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{a.seen_handle ? `@${a.seen_handle}` : '—'}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          <p className="text-[11px] text-gray-400 px-3 pb-2">
+            Кожен бриф бере один акаунт: живий, що подає цей тип робіт, з найбільшим запасом на сьогодні. Відповіді рахуються з вхідних того самого акаунта.
+          </p>
+        </div>
+      )}
       {ov.accounts.map(a => {
         const online = a.last_seen_at && clock - new Date(a.last_seen_at).getTime() < 30 * 60_000
+        const st = stats[a.id]
+        const specs = a.specialties ?? []
+        const loginPause = a.status === 'paused' && /^(wrong_account|same_login)/.test(a.pause_reason ?? '')
         return (
           <div key={a.id} className="bg-white rounded-2xl border border-gray-100 p-4">
             <div className="flex items-center gap-2 flex-wrap">
@@ -286,7 +338,41 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
               </div>
             </div>
             {a.status === 'paused' && a.pause_reason && (
-              <p className="text-xs text-amber-700 mt-2">⏸ {a.pause_reason}{a.paused_until ? ` · продовжить сам ${fmt(a.paused_until)}` : ' · пройди перевірку руками в цьому Chrome і натисни «Продовжити» (або /resume)'}</p>
+              <p className="text-xs text-amber-700 mt-2">⏸ {a.pause_reason}{a.paused_until ? ` · продовжить сам ${fmt(a.paused_until)}` : loginPause ? ' · перевір, у який акаунт увійдено в цьому профілі Chrome' : ' · пройди перевірку руками в цьому Chrome і натисни «Продовжити» (або /resume)'}</p>
+            )}
+            <div className="flex items-center gap-2 flex-wrap mt-2 text-[11px] text-gray-500">
+              <span>У браузері увійдено як: <b className="text-gray-800">{a.seen_handle ? `@${a.seen_handle}` : 'ще не видно'}</b>{a.seen_handle_at ? ` · ${ago(a.seen_handle_at)}` : ''}</span>
+              {(a.seen_handle || loginPause) && (
+                <button className="underline hover:text-gray-800" onClick={async () => {
+                  if (!confirm(`Запам'ятати новий вхід для ${a.handle}? Наступна сторінка, яку прочитає розширення, задасть його заново.`)) return
+                  try { await admin({ op: 'account_login_reset', id: a.id }); reload() } catch (e) { setErr((e as Error).message) }
+                }}>Підтвердити новий вхід</button>
+              )}
+              {a.paired && !a.ext_version?.match(/^1\.(7|8|9)|^[2-9]\./) && <span className="text-amber-600">онови розширення до 1.7.0, щоб бачити вхід</span>}
+            </div>
+            <div className="mt-2">
+              <p className="text-[11px] text-gray-400 mb-1">Що подає {specs.length === 0 && <span>— усе</span>}</p>
+              <div className="flex flex-wrap gap-1.5">
+                {cats.map(c => {
+                  const on = specs.includes(c.key)
+                  return (
+                    <button key={c.key} onClick={() => update(a.id, { specialties: on ? specs.filter(k => k !== c.key) : [...specs, c.key] })}
+                      className={`text-[11px] px-2 py-1 rounded-lg border ${on ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300'}`}>
+                      {c.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            {st && st.sent > 0 && (
+              <div className="mt-2 text-[11px] text-gray-500">
+                <p>30 днів: подано <b>{st.sent}</b> (за 7 днів {st.sent_7d}) · відповіли <b>{st.replied}</b> ({pct(st.reply_rate)}) · виграно <b>{st.won}</b>{st.queued ? ` · у черзі ${st.queued}` : ''}</p>
+                <div className="flex flex-wrap gap-1.5 mt-1">
+                  {st.categories.map(c => (
+                    <span key={c.key} className="bg-gray-50 rounded-md px-2 py-0.5">{c.label}: {c.sent} → {c.replied}</span>
+                  ))}
+                </div>
+              </div>
             )}
             {codes[a.id] && (
               <div className="mt-3 flex items-center gap-2 bg-gray-50 rounded-xl px-3 py-2">

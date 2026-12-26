@@ -4,7 +4,8 @@ import supabaseAdmin from '@/lib/supabaseAdmin'
 import { requireAdmin } from '@/lib/adminAuth'
 import { getSettings, setSetting, DEFAULTS } from '@/lib/outreach/settings'
 import { approveJob, skipJob, rewriteJob, setManualBid, tick, decideFollowup, reconsiderRejected } from '@/lib/outreach/engine'
-import { SERVICES } from '@/lib/outreach/filter'
+import { SERVICES, CATEGORIES } from '@/lib/outreach/filter'
+import { accountStats } from '@/lib/outreach/stats'
 import { tgApi, notify } from '@/lib/outreach/telegram'
 
 // The CRM side of the outreach autopilot (admin only). The autopilot tables
@@ -12,9 +13,9 @@ import { tgApi, notify } from '@/lib/outreach/telegram'
 
 export const maxDuration = 300
 
-const ACCOUNT_COLS = 'id, platform, handle, owner_name, sender_name, voice, status, pause_reason, paused_until, auto_send, ' +
-  'daily_limit, followup_daily_limit, min_credits, credits, test_passed, ext_version, last_seen_at, last_scan_at, created_at, ' +
-  'pair_code, pair_code_expires, token_hash'
+// every column, so the page keeps working before and after the multi-account
+// migration (specialties, seen_handle); the token hash never leaves the server
+const ACCOUNT_COLS = '*'
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status })
 
@@ -23,10 +24,11 @@ export async function GET(req: NextRequest) {
   const view = req.nextUrl.searchParams.get('view') ?? 'overview'
 
   if (view === 'overview') {
-    const [accounts, settings, cases] = await Promise.all([
+    const [accounts, settings, cases, stats] = await Promise.all([
       supabaseAdmin.from('outreach_bot_accounts').select(ACCOUNT_COLS).order('created_at'),
       getSettings(),
       supabaseAdmin.from('outreach_cases').select('*').order('platform', { ascending: false }).order('code'),
+      accountStats(30).catch(() => ({})),
     ])
     if (accounts.error) {
       // Show the real reason: a missing table, a stale schema cache or a bad key look alike otherwise
@@ -46,6 +48,8 @@ export async function GET(req: NextRequest) {
       settings,
       defaults: DEFAULTS,
       services: SERVICES.map(x => ({ key: x.key, label: x.label })),
+      categories: CATEGORIES.map(x => ({ key: x.key, label: x.label })),
+      stats,
       cases: cases.data ?? [],
       usage: usage ?? [],
       telegram: {
@@ -77,7 +81,8 @@ export async function GET(req: NextRequest) {
   return bad('Unknown view')
 }
 
-const ACCOUNT_FIELDS = ['platform', 'handle', 'owner_name', 'sender_name', 'voice', 'auto_send', 'daily_limit', 'followup_daily_limit', 'min_credits', 'status']
+const ACCOUNT_FIELDS = ['platform', 'handle', 'owner_name', 'sender_name', 'voice', 'auto_send', 'daily_limit', 'followup_daily_limit', 'min_credits', 'status', 'specialties']
+const CATEGORY_KEYS = new Set(CATEGORIES.map(c => c.key).concat('other'))
 const CASE_FIELDS = ['account_id', 'platform', 'code', 'label', 'industry', 'kind', 'title', 'fits', 'url', 'extra_urls', 'proofs', 'active']
 const pick = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k]]))
 
@@ -97,6 +102,10 @@ export async function POST(req: NextRequest) {
     }
     case 'account_update': {
       const patch = pick(body, ACCOUNT_FIELDS)
+      if ('specialties' in patch) {
+        if (!Array.isArray(patch.specialties)) return bad('specialties: список')
+        patch.specialties = [...new Set((patch.specialties as unknown[]).map(String).filter(k => CATEGORY_KEYS.has(k)))]
+      }
       if (patch.status === 'active') Object.assign(patch, { pause_reason: null, paused_until: null })
       if (patch.status === 'paused') Object.assign(patch, { pause_reason: 'вручну з CRM' })
       if ('test_passed' in body) patch.test_passed = !!body.test_passed
@@ -113,6 +122,16 @@ export async function POST(req: NextRequest) {
         .update({ pair_code: code, pair_code_expires: expires, token_hash: null }).eq('id', id)
       if (error) return bad(error.message)
       return NextResponse.json({ ok: true, code, expires })
+    }
+    case 'account_login_reset': {
+      // The admin confirms the login now open in that Chrome profile: forget the
+      // remembered one (the next page the extension reads sets it again) and resume
+      const { data: a } = await supabaseAdmin.from('outreach_bot_accounts').select('status, pause_reason').eq('id', id).maybeSingle()
+      const patch: Record<string, unknown> = { seen_handle: null, seen_handle_at: null }
+      if (a?.status === 'paused' && /^(wrong_account|same_login)/.test(a.pause_reason ?? '')) Object.assign(patch, { status: 'active', pause_reason: null, paused_until: null })
+      const { error } = await supabaseAdmin.from('outreach_bot_accounts').update(patch).eq('id', id)
+      if (error) return bad(/seen_handle/.test(error.message) ? 'Спершу запусти supabase/outreach_multiaccount_migration.sql' : error.message)
+      return NextResponse.json({ ok: true })
     }
     case 'account_delete': {
       await supabaseAdmin.from('outreach_bot_accounts').delete().eq('id', id)

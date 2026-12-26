@@ -12,6 +12,24 @@ approved, reads replies. All decisions are made by the CRM; see
 3. Pin the extension (puzzle icon → pin).
 4. CRM → Аутріч → Автопілот → Акаунти → **Код підключення** → paste the code in the extension.
 
+## Several accounts (1.7+)
+
+One account = one Chrome profile = one copy of the extension with its own pairing code.
+Ten accounts are ten profiles (on one computer or several). Do not switch logins inside one
+profile and do not log into the same Dribbble account in two profiles.
+
+- In the CRM add every account (Аутріч → Автопілот → Акаунти → «Додати акаунт»), set
+  **«Що подає»** (branding, websites, apps…; nothing ticked = any brief) and the daily cap.
+- Every profile reads the board, but each brief gets exactly one account: the CRM picks a live
+  account that does this kind of work and has the most room left today. A client who already
+  got an intro from any of our accounts gets none from another.
+- The extension reports which login it sees on the platform's pages. The first one is
+  remembered; if the profile later shows another login, or the same login as another profile,
+  that account pauses and Telegram says why. Fix the login, then CRM → Акаунти →
+  **«Підтвердити новий вхід»**.
+- Bids, follow-ups, replies and wins are stored with the account they belong to: the CRM and
+  `/status` in Telegram show sends, replies, reply rate and wins per account.
+
 ## Keep it running 24/7
 
 - The computer must not sleep (macOS: System Settings → Battery/Energy → prevent automatic sleeping;

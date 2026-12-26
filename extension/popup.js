@@ -5,7 +5,7 @@ const fmt = t => t ? new Date(t).toLocaleString('uk-UA', { day: 'numeric', month
 const escapeHtml = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
 async function render() {
-  const st = await chrome.storage.local.get(['token', 'account', 'server', 'cfg', 'lastScan', 'nextScan', 'logs', 'paused'])
+  const st = await chrome.storage.local.get(['token', 'account', 'server', 'cfg', 'lastScan', 'nextScan', 'logs', 'paused', 'who'])
   $('server').value = st.server || DEFAULT_SERVER
   if (!st.token) {
     $('pair').classList.remove('hidden')
@@ -19,7 +19,8 @@ async function render() {
   const paused = st.paused || acc.status === 'paused'
   $('status').innerHTML =
     `<div><span class="dot" style="background:${paused ? '#e67e22' : '#27ae60'}"></span><b>${paused ? 'На паузі' : 'Працює'}</b></div>` +
-    (paused && acc.pause_reason ? `<div style="color:#c0392b;font-size:12px;margin-top:4px">${escapeHtml(acc.pause_reason)}<br>Пройди перевірку руками, потім /resume у Telegram.</div>` : '') +
+    (paused && acc.pause_reason ? `<div style="color:#c0392b;font-size:12px;margin-top:4px">${escapeHtml(acc.pause_reason)}<br>${/wrong_account|same_login/.test(acc.pause_reason) ? 'Перевір, у який акаунт увійдено в цьому профілі Chrome, потім CRM → Акаунти → «Підтвердити новий вхід».' : 'Пройди перевірку руками, потім /resume у Telegram.'}</div>` : '') +
+    `<div style="color:#666;font-size:12px;margin-top:4px">У ${acc.platform === 'behance' ? 'Behance' : 'Dribbble'} увійдено як: <b>${st.who?.handle ? '@' + escapeHtml(st.who.handle) : 'ще не видно'}</b></div>` +
     `<div style="color:#666;font-size:12px;margin-top:4px">Дошка: ${fmt(st.lastScan)} · наступна ≈ ${fmt(st.nextScan)}</div>`
   $('logs').innerHTML = (st.logs || []).map(l =>
     `<div class="${l.level}">${fmt(l.t)} · ${escapeHtml(l.line)}</div>`).join('') || '<div>Журнал порожній</div>'

@@ -2,7 +2,7 @@ import crypto from 'crypto'
 import supabaseAdmin from '@/lib/supabaseAdmin'
 import { sendPushTo } from '@/lib/pushServer'
 import { getSettings, getMarker, setMarker, type OutreachSettings } from './settings'
-import { ruleFilter, scamMatch, parseBudgetUsd, costRange, SERVICES, briefKey, sameBrief, JUNK_TITLE } from './filter'
+import { ruleFilter, scamMatch, parseBudgetUsd, costRange, SERVICES, briefKey, sameBrief, JUNK_TITLE, categorize, CATEGORY_LABEL, normHandle } from './filter'
 import { scoreJob, writeBid, writeFollowup, AiError, type CaseRow } from './ai'
 import { validateMessage, firstNameOf } from './validate'
 import { notify, esc, type Buttons } from './telegram'
@@ -30,6 +30,10 @@ export interface Account {
   last_seen_at: string | null
   last_scan_at: string | null
   ext_version: string | null
+  specialties?: string[] | null      // kinds of briefs this account takes; empty = any
+  seen_handle?: string | null        // who is logged in in its Chrome profile, as last seen
+  seen_handle_at?: string | null
+  token_hash?: string | null
 }
 
 export interface Job {
@@ -52,7 +56,8 @@ export interface Job {
   bid_attempts: number
   bid_problem: string | null
   bid_meta?: { hook?: string; cases?: string[]; no_close_case?: boolean } | null
-  raw?: { category?: string | null; timeline?: string | null; posted?: string | null } | null
+  raw?: { category?: string | null; timeline?: string | null; posted?: string | null; client_handle?: string | null } | null
+  category?: string | null
   telegram_message_id: number | null
   created_at: string
   updated_at: string
@@ -110,7 +115,7 @@ export async function pairAccount(code: string, extVersion?: string) {
 
 // ------------------------------------------------------------ stop events --
 
-export async function pauseAccount(acc: Account, kind: string, message: string) {
+export async function pauseAccount(acc: Account, kind: string, message: string, hint?: string) {
   const s = await getSettings()
   const rate = /rate|429|too many/i.test(kind + message)
   const until = rate ? new Date(Date.now() + s.rate_limit_pause_hours * 3600_000).toISOString() : null
@@ -122,7 +127,7 @@ export async function pauseAccount(acc: Account, kind: string, message: string) 
     `⛔️ <b>Стоп-подія</b> — ${accLabel(acc)}\n${esc(kind)}: ${esc(message)}\n\n` +
     (until
       ? `Акаунт на паузі до ${new Date(until).toLocaleString('uk-UA', { timeZone: 'Europe/Kyiv' })}, потім продовжить сам.`
-      : 'Акаунт на паузі. Пройди перевірку / увійди руками в цьому Chrome, потім надішли /resume.') +
+      : hint ?? 'Акаунт на паузі. Пройди перевірку / увійди руками в цьому Chrome, потім надішли /resume.') +
     '\nІнші акаунти працюють далі.',
     { urgent: true },
   )
@@ -145,12 +150,67 @@ export async function heartbeat(acc: Account, extVersion?: string) {
     await notify(`✅ ${accLabel(acc)} — розширення знову на зв'язку.`)
   }
   acc = await resumeIfDue(acc)
+  await nudgeOldExtension(acc, extVersion ?? acc.ext_version)
   const s = await getSettings()
   return {
     account: { id: acc.id, platform: acc.platform, handle: acc.handle, status: acc.status, pause_reason: acc.pause_reason },
     selectors: s.selectors[acc.platform] ?? {},
     scan_minutes: Math.max(10, Number(s.scan_minutes) || 60),
   }
+}
+
+// ------------------------------------------------------------- identity ----
+// Each account runs in its own Chrome profile. The extension tells which
+// login it sees on the platform's pages; the first one seen is remembered.
+// A different login later, or the same login in two profiles, pauses the
+// account: otherwise bids would go out from the wrong account and replies
+// would be counted for the wrong one.
+
+export const MIN_IDENTITY_VERSION = '1.7.0'
+
+export async function checkIdentity(acc: Account, who: unknown): Promise<{ acc: Account; mismatch: boolean }> {
+  const w = (who && typeof who === 'object' ? who : {}) as { handle?: unknown }
+  const h = normHandle(typeof w.handle === 'string' ? w.handle : '')
+  if (!h || !/^[a-z0-9][a-z0-9_.-]{1,59}$/.test(h)) return { acc, mismatch: false }
+  const seen = acc.seen_handle ? normHandle(acc.seen_handle) : null
+  if (seen === h) {
+    if (!acc.seen_handle_at || new Date(acc.seen_handle_at).getTime() < Date.now() - 3600_000) {
+      await supabaseAdmin.from('outreach_bot_accounts').update({ seen_handle_at: now() }).eq('id', acc.id)
+    }
+    return { acc, mismatch: false }
+  }
+  if (!seen) {
+    const { data: twins } = await supabaseAdmin.from('outreach_bot_accounts').select('id, handle')
+      .eq('platform', acc.platform).eq('seen_handle', h).neq('id', acc.id).not('token_hash', 'is', null)
+    const { error } = await supabaseAdmin.from('outreach_bot_accounts').update({ seen_handle: h, seen_handle_at: now() }).eq('id', acc.id)
+    if (error) return { acc, mismatch: false }   // the multi-account migration is not run yet
+    if (twins?.length) {
+      await pauseAccount(acc, 'same_login',
+        `у цьому Chrome увійдено в той самий акаунт @${h}, що й у профілі ${twins.map(t => t.handle).join(', ')}`,
+        'Один вхід — один профіль Chrome: інакше подачі й відповіді змішаються. Увійди в цьому профілі в інший акаунт, потім у CRM натисни «Підтвердити новий вхід».')
+      return { acc: { ...acc, seen_handle: h, status: 'paused' }, mismatch: true }
+    }
+    await logEvent('login', `У Chrome увійдено як @${h}`, { account: acc.id })
+    await notify(`🔐 ${accLabel(acc)}: у цьому Chrome увійдено як @${esc(h)}. Якщо це не той акаунт — постав паузу в CRM.`)
+    return { acc: { ...acc, seen_handle: h, seen_handle_at: now() }, mismatch: false }
+  }
+  if (acc.status === 'active') {
+    await pauseAccount(acc, 'wrong_account', `у цьому Chrome тепер увійдено як @${h}, а був @${seen}`,
+      'Подачі зупинено, щоб не піти не з того акаунта. Поверни вхід, або, якщо так і треба, у CRM натисни «Підтвердити новий вхід».')
+  }
+  return { acc: { ...acc, status: 'paused' }, mismatch: true }
+}
+
+// Several profiles of one platform need the extension that reports its login
+async function nudgeOldExtension(acc: Account, version: string | null | undefined) {
+  if (!older(version, MIN_IDENTITY_VERSION)) return
+  const { count } = await supabaseAdmin.from('outreach_bot_accounts').select('id', { count: 'exact', head: true })
+    .eq('platform', acc.platform).not('token_hash', 'is', null)
+  if ((count ?? 0) < 2) return
+  const day = now().slice(0, 10)
+  if ((await getMarker(`identity_ext_${acc.id}`)) === day) return
+  await setMarker(`identity_ext_${acc.id}`, day)
+  await notify(`⬆️ ${accLabel(acc)}: онови розширення до ${MIN_IDENTITY_VERSION} — з кількома акаунтами воно перевіряє, хто залогінений у цьому Chrome.`)
 }
 
 // --------------------------------------------------------------- intake ----
@@ -310,7 +370,7 @@ export async function processPending(timeBudgetMs = 200_000) {
 
 async function processJob(job: Job, opts: { rewrite?: string } = {}) {
   const s = await getSettings()
-  const acc = await getAccount(job.account_id)
+  let acc = await getAccount(job.account_id)
 
   if (!opts.rewrite) {
     // 1. rules
@@ -366,7 +426,21 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
     }
   }
 
-  // 5. cases of this platform
+  // 5. the account that will send it: by the kind of work and the load,
+  //    never two of our accounts on one brief (one job row, one account)
+  if (!opts.rewrite) {
+    const route = await routeJob(job, acc)
+    await supabaseAdmin.from('outreach_jobs').update({ category: route.category }).eq('id', job.id)   // fails quietly before the migration
+    job.category = route.category
+    if (route.acc && route.acc.id !== acc?.id) {
+      await setJob(job.id, { account_id: route.acc.id })
+      await logEvent('routed', `${CATEGORY_LABEL[route.category] ?? route.category} → ${route.acc.handle}: ${route.reason}`, { account: route.acc.id, job: job.id })
+      job.account_id = route.acc.id
+      acc = route.acc
+    }
+  }
+
+  // 6. cases of this platform
   const platform = acc?.platform ?? job.platform
   const cases = await casesFor(acc?.id ?? null, platform)
   if (cases.length < 1) {
@@ -375,7 +449,7 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
     return
   }
 
-  // 6. letter by the playbook + code check, one more try with the reasons
+  // 7. letter by the playbook + code check, one more try with the reasons
   const hookKey = `last_hook_${acc?.id ?? 'none'}`
   const lastHook = await getMarker(hookKey)
   let draft = { bid: '', hook_type: '', case_codes: [] as string[], no_close_case: false }
@@ -394,7 +468,7 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
   const meta = { hook: draft.hook_type, cases: check.caseCodes.length ? check.caseCodes : draft.case_codes, no_close_case: draft.no_close_case }
   await supabaseAdmin.from('outreach_jobs').update({ bid_meta: meta }).eq('id', job.id)
 
-  // 7. send by itself, or a card
+  // 8. send by itself, or a card
   const blockers = check.ok ? await autoBlockers(job, acc, s) : [`перевірка: ${check.problems.join('; ')}`]
   if (draft.no_close_case) blockers.unshift('немає близького кейсу — бриф для Івана')
   if (!opts.rewrite && blockers.length === 0 && acc) {
@@ -405,6 +479,45 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
   const problem = blockers.join(' · ')
   await setJob(job.id, { bid_text: bid, bid_problem: problem, status: 'card' })
   await sendCard({ ...job, bid_text: bid, bid_problem: problem, bid_meta: meta } as Job)
+}
+
+// Live accounts of the brief's platform: paired, active, seen in the last
+// 30 minutes, an extension that can send, credits above the floor.
+// Specialists of this kind of work first, then the one with the most room
+// left today; the account that found the brief wins a tie.
+export async function routeJob(job: Pick<Job, 'id' | 'platform' | 'title' | 'brief' | 'raw'>, scanner: Account | null):
+  Promise<{ acc: Account | null; category: string; reason: string }> {
+  const category = categorize(job.title, job.brief, job.raw?.category)
+  const { data } = await supabaseAdmin.from('outreach_bot_accounts').select('*')
+    .eq('platform', job.platform).not('token_hash', 'is', null)
+  const live = ((data ?? []) as Account[]).filter(a =>
+    a.status === 'active' && !!a.last_seen_at && Date.now() - new Date(a.last_seen_at).getTime() < 30 * 60_000 &&
+    !older(a.ext_version, MIN_SEND_VERSION) && !(a.credits != null && a.credits <= a.min_credits))
+  if (live.length === 0) return { acc: scanner, category, reason: 'немає живих акаунтів — лишається тому, хто знайшов' }
+  if (live.length === 1) return { acc: live[0], category, reason: 'єдиний живий акаунт' }
+
+  const { data: acts } = await supabaseAdmin.from('outreach_actions').select('account_id')
+    .eq('kind', 'bid').neq('status', 'cancelled').gte('created_at', hoursAgo(24)).in('account_id', live.map(a => a.id))
+  const load = new Map<string, number>()
+  for (const x of acts ?? []) load.set(x.account_id, (load.get(x.account_id) ?? 0) + 1)
+  const specs = (a: Account) => a.specialties ?? []
+  const expert = (a: Account) => specs(a).includes(category)
+  const takes = (a: Account) => specs(a).length === 0 || expert(a)
+  const ratio = (a: Account) => (load.get(a.id) ?? 0) / Math.max(1, a.daily_limit)
+
+  let pool = live.filter(takes)
+  const fallback = pool.length === 0
+  if (fallback) pool = live
+  const room = pool.filter(a => (load.get(a.id) ?? 0) < Math.max(1, a.daily_limit))
+  const cands = (room.length ? room : pool).slice().sort((a, b) =>
+    Number(expert(b)) - Number(expert(a)) || ratio(a) - ratio(b) || Number(b.id === scanner?.id) - Number(a.id === scanner?.id))
+  const pick = cands[0]
+  const reason = [
+    expert(pick) ? 'спеціалізація' : fallback ? 'ніхто не бере цей тип, найвільніший' : 'бере все',
+    `сьогодні ${load.get(pick.id) ?? 0} з ${pick.daily_limit}`,
+    room.length ? null : 'усі на денній стелі',
+  ].filter(Boolean).join(', ')
+  return { acc: pick, category, reason }
 }
 
 async function autoBlockers(job: Job, acc: Account | null, s: OutreachSettings): Promise<string[]> {
@@ -437,10 +550,18 @@ async function autoBlockers(job: Job, acc: Account | null, s: OutreachSettings):
 }
 
 async function repeatClient(job: Job, s: OutreachSettings) {
+  const since = new Date(Date.now() - s.repeat_client_days * 86400_000).toISOString()
+  // Dribbble briefs carry the client's id: any of our accounts already wrote to them
+  const handle = job.raw?.client_handle
+  if (handle) {
+    const { data } = await supabaseAdmin.from('outreach_jobs').select('id')
+      .eq('platform', job.platform).eq('status', 'sent').eq('raw->>client_handle', handle).neq('id', job.id).gte('updated_at', since).limit(1)
+    if ((data?.length ?? 0) > 0) return true
+  }
   if (!job.client_name) return false
   const { data } = await supabaseAdmin.from('outreach_proposals').select('id')
     .eq('source', job.platform).ilike('client_name', job.client_name.replace(/[%_]/g, ''))
-    .gte('sent_at', new Date(Date.now() - s.repeat_client_days * 86400_000).toISOString()).limit(1)
+    .gte('sent_at', since).limit(1)
   return (data?.length ?? 0) > 0
 }
 

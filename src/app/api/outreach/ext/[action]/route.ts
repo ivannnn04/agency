@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse, after } from 'next/server'
 import {
   accountFromRequest, pairAccount, heartbeat, ingestJobs, takeAction, recordResult,
-  handleInbox, handleThread, pauseAccount, logEvent, tickIfIdle, type ExtJob,
+  handleInbox, handleThread, pauseAccount, logEvent, tickIfIdle, checkIdentity, type ExtJob,
 } from '@/lib/outreach/engine'
 import { notify, esc } from '@/lib/outreach/telegram'
 
@@ -26,8 +26,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
     })
   }
 
-  const acc = await accountFromRequest(req)
-  if (!acc) return json({ error: 'Unauthorized' }, 401)
+  const found = await accountFromRequest(req)
+  if (!found) return json({ error: 'Unauthorized' }, 401)
+  // Who is logged in in this Chrome profile (extension 1.7+). A different
+  // login than before, or one already used by another profile, pauses the
+  // account; nothing it reads is then credited to it.
+  const { acc, mismatch } = await checkIdentity(found, body.who)
 
   // Every call from a living extension also moves the autopilot forward
   // (throttled), so it works even without an external scheduler
@@ -38,6 +42,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
       return json(await heartbeat(acc, body.version ? String(body.version) : undefined))
 
     case 'jobs': {
+      if (mismatch) return json({ seen: 0, fresh: 0, paused: true })
       const jobs = Array.isArray(body.jobs) ? (body.jobs as ExtJob[]) : []
       const credits = Number.isFinite(Number(body.credits)) && body.credits !== null ? Number(body.credits) : null
       return json(await ingestJobs(acc, jobs, credits))
@@ -50,9 +55,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
       return json(await recordResult(acc, body as never))
 
     case 'inbox':
+      if (mismatch) return json({ open: [], paused: true })
       return json(await handleInbox(acc, Array.isArray(body.rows) ? (body.rows as never) : []))
 
     case 'thread':
+      if (mismatch) return json({ ok: false, paused: true })
       return json(await handleThread(acc, body as never))
 
     case 'stop': {

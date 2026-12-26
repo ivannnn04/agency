@@ -111,6 +111,34 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
   return { pass: true }
 }
 
+// What a brief is about, for sending it to the account that does that work
+// and for per-account stats. The title and Dribbble's own category decide;
+// the start of the brief only when they say nothing. First match wins, so
+// "Pitch deck for a 3D brand" is a deck and "Logo and website" is branding.
+export const CATEGORIES: { key: string; label: string; re: RegExp }[] = [
+  { key: 'deck', label: 'Презентації / друк', re: /pitch ?deck|presentation|\bdecks?\b|slides?\b|keynote|powerpoint|brochure|collateral|\bprint|flyer|poster|catalog(ue)?|magazine|book (cover|layout|interior)|\bbook\b/i },
+  { key: 'brand', label: 'Брендинг / лого', re: /\blogo|logotype|brand(ing)?\b|identity|packaging|label|hang ?tag|mascot|stationery|guidelines/i },
+  { key: 'product', label: 'Продукт / дашборди', re: /dashboard|\bsaas\b|web ?app|platform|portal|\bcrm\b|admin panel|ui\/ux|ux\/ui|product design|\bux\b|user experience/i },
+  { key: 'app', label: 'Мобільні застосунки', re: /mobile|\bios\b|android|flutter|react native|\bapps?\b|app design/i },
+  { key: 'web', label: 'Сайти / лендинги', re: /website|web ?site|landing|web design|homepage|webflow|wordpress|framer|shopify|e-?commerce|online store|\bsite\b|redesign/i },
+  { key: 'video', label: '3D / відео', re: /\b3d\b|render|animation|motion|video|cgi|blender/i },
+]
+export const CATEGORY_LABEL: Record<string, string> = { ...Object.fromEntries(CATEGORIES.map(c => [c.key, c.label])), other: 'Інше' }
+
+export function categorize(title: string | null | undefined, brief: string | null | undefined, platformCategory?: string | null): string {
+  const head = `${title ?? ''} ${platformCategory ?? ''}`
+  for (const c of CATEGORIES) if (c.re.test(head)) return c.key
+  const start = String(brief ?? '').slice(0, 400)
+  for (const c of CATEGORIES) if (c.re.test(start)) return c.key
+  return 'other'
+}
+
+// A platform login as stored and compared: "@Gudrix_Agency", "dribbble.com/gudrix_agency/" → "gudrix_agency"
+export function normHandle(h: string | null | undefined): string {
+  return String(h ?? '').trim().toLowerCase()
+    .replace(/^https?:\/\/(www\.)?[^/]+\//, '').replace(/^@/, '').replace(/[/?#].*$/, '')
+}
+
 // The same brief seen again with a new card id (the board has no stable ids):
 // letters only, so "posted 5 min ago" or a counter never changes it. The
 // extension computes the same key to find the card on the board.

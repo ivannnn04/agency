@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from 'next/server'
 import supabaseAdmin from '@/lib/supabaseAdmin'
 import { tgApi, ADMIN_IDS, esc, notify, flushNotifications } from '@/lib/outreach/telegram'
 import { getSettings, setSetting } from '@/lib/outreach/settings'
+import { accountStats, type AccountStats } from '@/lib/outreach/stats'
 import {
   approveJob, skipJob, rewriteJob, setManualBid, decideFollowup, tick, type Account,
 } from '@/lib/outreach/engine'
@@ -30,12 +31,17 @@ async function statusText() {
   const accs = await accountsMatching('')
   const { count: cards } = await supabaseAdmin.from('outreach_jobs').select('id', { count: 'exact', head: true }).eq('status', 'card')
   const { count: queue } = await supabaseAdmin.from('outreach_actions').select('id', { count: 'exact', head: true }).in('status', ['pending', 'taken'])
-  const lines = accs.map(a =>
-    `${a.status === 'active' ? '🟢' : '⏸'} <b>${SOURCE[a.platform]} · ${esc(a.handle)}</b>` +
+  const stats = await accountStats(30).catch(() => ({} as Record<string, AccountStats>))
+  const lines = accs.map(a => {
+    const st = stats[a.id]
+    return `${a.status === 'active' ? '🟢' : '⏸'} <b>${SOURCE[a.platform]} · ${esc(a.handle)}</b>` +
+    (a.seen_handle ? ` · вхід @${esc(a.seen_handle)}` : '') +
     `\n   авто: ${a.auto_send ? 'так' : 'ні'} · тест: ${a.test_passed ? '✅' : '—'} · кредити: ${a.credits ?? '—'}` +
     `\n   на зв'язку: ${fmt(a.last_seen_at)} · дошка: ${fmt(a.last_scan_at)}` +
-    (a.status === 'paused' ? `\n   пауза: ${esc(a.pause_reason)}${a.paused_until ? ` (до ${fmt(a.paused_until)})` : ''}` : ''),
-  )
+    `\n   30 днів: подано ${st?.sent ?? 0} · відповіли ${st?.replied ?? 0}${st?.sent ? ` (${Math.round(st.reply_rate * 100)}%)` : ''} · виграно ${st?.won ?? 0}` +
+    ` · за добу ${st?.bids_24h ?? 0}/${a.daily_limit}` +
+    (a.status === 'paused' ? `\n   пауза: ${esc(a.pause_reason)}${a.paused_until ? ` (до ${fmt(a.paused_until)})` : ''}` : '')
+  })
   return `🛰 <b>Автопілот: ${s.auto_enabled ? 'увімкнено' : 'вимкнено'}</b> · поріг $${s.budget_floor_usd}\n` +
     `Карток чекає: ${cards ?? 0} · у черзі на відправку: ${queue ?? 0}\n\n` +
     (lines.join('\n\n') || 'Акаунтів ще немає — додай у CRM → Аутріч → Акаунти.')

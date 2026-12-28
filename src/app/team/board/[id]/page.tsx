@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import TeamNotificationBell from '@/components/TeamNotificationBell'
 import ProjectProgram from '@/components/ProjectProgram'
+import ProjectPassport from '@/components/passport/ProjectPassport'
 import ProjectChat from '@/components/ProjectChat'
 import { ChatResizeHandle, usePanelWidth } from '@/components/chat/shared'
 import ProjectNotepad from '@/components/ProjectNotepad'
@@ -82,7 +83,7 @@ export default function TeamBoardPage() {
   const [allMembers, setAllMembers] = useState<Pick<TeamMember, 'id' | 'name' | 'color'>[]>([])
   const [timeByTask, setTimeByTask] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
-  const [view, setView] = useState<'board' | 'gantt'>('board')
+  const [view, setView] = useState<'board' | 'gantt' | 'passport'>('board')
 
   const [activeTimer, setActiveTimer] = useState<ActiveTimer | null>(null)
   useSubtaskCounts(tasks.map(t => t.id))
@@ -481,6 +482,13 @@ export default function TeamBoardPage() {
           >
             Програма
           </button>
+          <button
+            onClick={() => setView('passport')}
+            title="Паспорт проєкту: бриф, обсяг, матеріали, посилання, файли"
+            className={`text-xs px-3 py-1 rounded-md font-medium transition-colors ${view === 'passport' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-200'}`}
+          >
+            Паспорт
+          </button>
         </div>
 
         <div className="ml-auto flex items-center gap-3">
@@ -757,6 +765,10 @@ export default function TeamBoardPage() {
                 {seedError && <p className="text-xs text-red-500">{seedError}</p>}
               </div>
             )}
+          </div>
+        ) : view === 'passport' ? (
+          <div className="flex-1 overflow-y-auto">
+            <ProjectPassport key={id} projectId={id} mode="team" />
           </div>
         ) : (
           <div className="flex-1 overflow-hidden">

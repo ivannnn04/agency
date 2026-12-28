@@ -14,6 +14,7 @@ import {
 } from '@/components/chat/shared'
 import GanttView from '@/components/GanttView'
 import ProjectNotepad from '@/components/ProjectNotepad'
+import ProjectPassport from '@/components/passport/ProjectPassport'
 import PortalHours, { TrackedDay } from '@/components/portal/PortalHours'
 import PortalTaskDrawer from '@/components/portal/PortalTaskDrawer'
 import { PortalHeader, PortalPreviewBanner } from '@/components/portal/PortalChrome'
@@ -46,6 +47,7 @@ interface ChangeRequest {
   created_at: string
 }
 interface PortalProjectData {
+  passport?: boolean
   project: {
     id: string; name: string; color: string | null; status: string
     contract_amount: number | null; contract_currency: string | null
@@ -577,7 +579,7 @@ function PortalInvoices({ projectId, token, t, lang }: { projectId: string; toke
   )
 }
 
-type PortalView = 'overview' | 'board' | 'timeline' | 'hours' | 'invoices'
+type PortalView = 'overview' | 'passport' | 'board' | 'timeline' | 'hours' | 'invoices'
 
 // Sign-in link that returns the visitor to the page they came for (email links)
 const loginHref = () => `/portal/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`
@@ -618,7 +620,7 @@ export default function PortalProjectPage() {
       const params = new URLSearchParams(window.location.search)
       // Links from emails: ?chat=1 opens the chat, ?view=board&task=… the task
       const wantView = params.get('view')
-      if (wantView === 'board' || wantView === 'timeline' || wantView === 'hours' || wantView === 'invoices') setView(wantView)
+      if (wantView === 'passport' || wantView === 'board' || wantView === 'timeline' || wantView === 'hours' || wantView === 'invoices') setView(wantView)
       if (params.get('task')) { setFocusTask(params.get('task')); setOpenTask(params.get('task')); setView('board') }
       if (params.get('chat')) setChatOpen(true)
       // ?notes=1: a document sent for review opens the project notes
@@ -679,6 +681,8 @@ export default function PortalProjectPage() {
   const locale = portalLocale(lang)
   const tabs: { key: PortalView; label: string }[] = [
     { key: 'overview', label: t.overview },
+    // Only while the admin shows the passport to the client
+    ...(data.passport ? [{ key: 'passport' as const, label: t.passport }] : []),
     { key: 'board', label: t.board },
     { key: 'timeline', label: t.timeline },
     // Only when the team shows tracked hours to the client
@@ -746,7 +750,9 @@ export default function PortalProjectPage() {
           />
           </div>
         </div>
-      ) : view === 'overview' ? (
+      ) : view === 'passport' && data.passport && token ? (
+        <ProjectPassport projectId={project.id} mode="client" portalToken={token} lang={lang} />
+      ) : view === 'overview' || view === 'passport' ? (
         <OverviewDashboard
           data={data}
           sym={sym}

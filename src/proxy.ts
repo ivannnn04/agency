@@ -42,8 +42,10 @@ export const config = {
   // - /api/outreach (browser Claude agents post proposals with an API key)
   // - /api/strategy/* (the admin and team members with access; every route
   //   checks the admin cookie or the member's Supabase token itself)
+  // - /api/passport/* (project passport: the admin and the team members on the
+  //   project; every route checks the caller itself)
   // - /photo-demo + /api/photo-card (public AI postcard demo for a client)
   // - /privacy + /terms (public legal pages, linked from Google sign-in)
   // - /onboarding/* (the workspace tour video, watched by signed-in clients)
-  matcher: ['/((?!login|start|team/|team$|portal|client/|r/|api/recordings|api/auth|api/team|api/portal|api/clients/accept-invite|api/cron|api/push|api/outreach|api/strategy|api/fellow/webhook|photo-demo|api/photo-card|privacy|terms|onboarding/|api/seed-olga|_next/static|_next/image|favicon.ico|sw.js|icons/|manifest.webmanifest).*)'],
+  matcher: ['/((?!login|start|team/|team$|portal|client/|r/|api/recordings|api/auth|api/team|api/portal|api/clients/accept-invite|api/cron|api/push|api/outreach|api/strategy|api/passport|api/fellow/webhook|photo-demo|api/photo-card|privacy|terms|onboarding/|api/seed-olga|_next/static|_next/image|favicon.ico|sw.js|icons/|manifest.webmanifest).*)'],
 }

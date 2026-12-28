@@ -29,7 +29,7 @@ const en = {
   noAccess: 'You don’t have access to this project',
   backToProjects: 'Back to your projects',
 
-  overview: 'Overview', board: 'Board', timeline: 'Timeline', invoices: 'Invoices', notes: 'Notes',
+  overview: 'Overview', passport: 'Project passport', board: 'Board', timeline: 'Timeline', invoices: 'Invoices', notes: 'Notes',
   tdStatus: 'Status', tdTeam: 'Team', tdDates: 'Dates', tdTime: 'Time tracked', tdAmount: 'Amount', tdEstimate: 'Agreed estimate',
   tdDescription: 'Description', tdNoDescription: 'No description yet.', tdSubtasks: 'Subtasks', tdRequests: 'Your change requests', tdClose: 'Close',
   tdOpen: 'Open the task',
@@ -103,7 +103,7 @@ const uk: typeof en = {
   noAccess: 'У вас немає доступу до цього проєкту',
   backToProjects: 'До ваших проєктів',
 
-  overview: 'Огляд', board: 'Дошка', timeline: 'Таймлайн', invoices: 'Рахунки', notes: 'Нотатки',
+  overview: 'Огляд', passport: 'Паспорт проєкту', board: 'Дошка', timeline: 'Таймлайн', invoices: 'Рахунки', notes: 'Нотатки',
   tdStatus: 'Статус', tdTeam: 'Команда', tdDates: 'Дати', tdTime: 'Затрекано', tdAmount: 'Сума', tdEstimate: 'Погоджена оцінка',
   tdDescription: 'Опис', tdNoDescription: 'Опису поки немає.', tdSubtasks: 'Сабтаски', tdRequests: 'Ваші запити на зміни', tdClose: 'Закрити',
   tdOpen: 'Відкрити задачу',

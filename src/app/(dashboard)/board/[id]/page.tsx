@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import ProjectProgram from '@/components/ProjectProgram'
 import ProjectOverview from '@/components/ProjectOverview'
+import ProjectPassport from '@/components/passport/ProjectPassport'
 import ClientPreview from '@/components/ClientPreview'
 import ProjectChat from '@/components/ProjectChat'
 import { ChatResizeHandle, usePanelWidth } from '@/components/chat/shared'
@@ -126,7 +127,7 @@ export default function BoardPage() {
   const [newColName, setNewColName]   = useState('')
   const [newColColor, setNewColColor] = useState('#6B7280')
   const [openMenu, setOpenMenu] = useState<string | null>(null)
-  const [view, setView] = useState<'board' | 'gantt' | 'overview' | 'client'>('board')
+  const [view, setView] = useState<'board' | 'gantt' | 'overview' | 'passport' | 'client'>('board')
   const [dragOverCol, setDragOverCol] = useState<string | null>(null)
   const [clientPanelOpen, setClientPanelOpen] = useState(false)
   const [projectClients, setProjectClients] = useState<ClientRow[]>([])
@@ -610,7 +611,7 @@ create policy "team_members_all" on team_members for all using (true) with check
       {/* Board area */}
       <div className="flex-1 flex flex-col overflow-hidden">
         <div className="px-3 sm:px-6 py-3 sm:py-4 border-b border-gray-100 flex-shrink-0 flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-x-4 gap-y-2 flex-wrap min-w-0">
             {/* Click the name to rename the project */}
             <input
               value={nameDraft ?? project?.name ?? ''}
@@ -646,6 +647,13 @@ create policy "team_members_all" on team_members for all using (true) with check
                 Огляд
               </button>
               <button
+                onClick={() => setView('passport')}
+                title="Паспорт проєкту: бриф, обсяг, матеріали, посилання, файли"
+                className={`text-xs px-3 py-1 rounded-md font-medium transition-colors ${view === 'passport' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
+              >
+                Паспорт
+              </button>
+              <button
                 onClick={() => setView('client')}
                 title="Подивитись проєкт очима клієнта"
                 className={`text-xs px-3 py-1 rounded-md font-medium transition-colors ${view === 'client' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'}`}
@@ -656,7 +664,7 @@ create policy "team_members_all" on team_members for all using (true) with check
           </div>
 
           {/* Right side: project members + client access */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap min-w-0">
           {/* Project member management */}
           <div className="flex items-center gap-1.5 relative" ref={memberRef}>
             {projectMembers.map(m => (
@@ -1079,6 +1087,10 @@ create policy "team_members_all" on team_members for all using (true) with check
               onOpenProgram={() => setView('gantt')}
               onTaskCreated={t => setTasks(prev => prev.some(x => x.id === t.id) ? prev : [...prev, t])}
             />
+          </div>
+        ) : view === 'passport' ? (
+          <div className="flex-1 overflow-y-auto">
+            <ProjectPassport key={id} projectId={id} mode="admin" />
           </div>
         ) : (
           <ClientPreview projectId={id} />

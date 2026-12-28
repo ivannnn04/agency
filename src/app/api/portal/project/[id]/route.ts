@@ -164,7 +164,11 @@ export async function GET(
       .filter((n): n is string => !!n),
   ]
 
+  // The project passport, when the admin shows it to the client
+  const { data: passport } = await supabaseAdmin.from('project_passports').select('client_visible').eq('project_id', id).maybeSingle()
+
   return NextResponse.json({
+    passport: passport?.client_visible === true,
     project: { ...project, start_date: dates?.start_date ?? null, deadline: dates?.deadline ?? null },
     phases: phases ?? [],
     lang: client.lang === 'uk' ? 'uk' : 'en',

@@ -5,7 +5,6 @@ import { requireAdmin } from '@/lib/adminAuth'
 import { getSettings, setSetting, DEFAULTS } from '@/lib/outreach/settings'
 import { approveJob, skipJob, rewriteJob, setManualBid, tick, decideFollowup, reconsiderRejected } from '@/lib/outreach/engine'
 import { SERVICES, CATEGORIES } from '@/lib/outreach/filter'
-import { addBrief, behanceBoard, followupDone, markSent, saveDraft, saveReply, skipBrief, unmarkSent, writeDraft } from '@/lib/outreach/behance'
 import { latinName } from '@/lib/outreach/fanout'
 import { accountStats } from '@/lib/outreach/stats'
 import { tgApi, notify } from '@/lib/outreach/telegram'
@@ -20,8 +19,6 @@ export const maxDuration = 300
 const ACCOUNT_COLS = '*'
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status })
-
-const done = (error: string | null) => error ? bad(error) : NextResponse.json({ ok: true })
 
 export async function GET(req: NextRequest) {
   if (!(await requireAdmin())) return bad('Forbidden', 403)
@@ -70,16 +67,9 @@ export async function GET(req: NextRequest) {
     const statuses = status.split(',')
     const { data, error } = await supabaseAdmin.from('outreach_jobs')
       .select('id, platform, external_id, url, title, brief, budget_text, budget_usd, client_name, status, reject_reason, score, score_reason, account_id, bid_text, bid_problem, created_at, updated_at')
-      // Behance letters live in their own tab: a person sends them
-      .neq('platform', statuses.includes('card') ? 'behance' : '')
       .in('status', statuses).order('created_at', { ascending: false }).limit(200)
     if (error) return bad(error.message)
     return NextResponse.json({ jobs: data ?? [] })
-  }
-
-  if (view === 'behance') {
-    const board = await behanceBoard()
-    return 'error' in board ? bad(board.error!) : NextResponse.json(board)
   }
 
   if (view === 'events') {
@@ -184,19 +174,6 @@ export async function POST(req: NextRequest) {
       await supabaseAdmin.from('outreach_jobs').update({ status: 'card', reject_reason: null }).eq('id', id)
       return NextResponse.json({ ok: true, message: await rewriteJob(id, 'the admin picked this job by hand') })
     }
-    // Behance: a person sends, the CRM writes and keeps the record
-    case 'behance_add': {
-      const r = await addBrief(body)
-      return 'error' in r ? bad(r.error) : NextResponse.json({ ok: true, ...r })
-    }
-    case 'behance_write': return done((await writeDraft(id)).error ?? null)
-    case 'behance_rewrite': return done((await writeDraft(id, String(body.note || 'the sender asked for a fresh, different draft'))).error ?? null)
-    case 'behance_save': return done(await saveDraft(id, String(body.text ?? '')))
-    case 'behance_sent': return done(await markSent(id))
-    case 'behance_unsent': return done(await unmarkSent(id))
-    case 'behance_skip_brief': return done(await skipBrief(id))
-    case 'behance_followup': return done(await followupDone(id, !!body.sent))
-    case 'behance_reply': return done(await saveReply(id, String(body.text ?? '')))
     case 'followup_decide': return NextResponse.json({ ok: true, message: await decideFollowup(id, !!body.send) })
     case 'tick': return NextResponse.json({ ok: true, result: await tick(200_000) })
     case 'reconsider_rejected': {

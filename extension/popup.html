@@ -27,9 +27,10 @@
 <body>
 <header>Gudrix Outreach<small id="sub">Dribbble / Behance → CRM</small></header>
 <main>
+  <div id="accounts" style="display:flex;flex-direction:column;gap:8px"></div>
   <section id="pair" class="hidden">
-    <div style="margin-bottom:8px">CRM → Аутріч → <b>Акаунти</b> → «Код підключення». Встав його сюди.</div>
-    <label>Код підключення</label>
+    <div style="margin-bottom:8px">CRM → Аутріч → Автопілот → <b>Акаунти</b> → «Код підключення». Dribbble і Behance цієї людини підключаються сюди, у кожного свій код.</div>
+    <label for="code">Код підключення</label>
     <input id="code" placeholder="ABCD2345" autocomplete="off">
     <details style="margin-top:6px"><summary style="font-size:11px;color:#888;cursor:pointer">Адреса сервера</summary>
       <input id="server" style="margin-top:4px">
@@ -37,19 +38,16 @@
     <button id="pairBtn" style="width:100%;margin-top:8px">Підключити</button>
     <div id="pairErr" class="err"></div>
   </section>
-
   <section id="main" class="hidden">
-    <div class="status" id="status"></div>
     <div class="row">
       <button class="ghost" data-run="scan">Сканувати</button>
       <button class="ghost" data-run="queue">Черга</button>
       <button class="ghost" data-run="inbox">Вхідні</button>
     </div>
-    <button class="ghost" id="snap">Зняти розмітку цієї сторінки</button>
-    <div id="snapMsg" class="err" style="color:#666"></div>
-    <div class="logs" id="logs"></div>
-    <button class="ghost" id="unpair" style="font-weight:400;color:#888">Відключити розширення</button>
+    <div class="logs" id="logs" style="margin-top:10px"></div>
   </section>
+  <button class="ghost" id="snap">Зняти розмітку цієї сторінки</button>
+  <div id="snapMsg" class="err" style="color:#666"></div>
 </main>
 <script src="popup.js"></script>
 </body>

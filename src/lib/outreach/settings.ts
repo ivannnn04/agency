@@ -66,11 +66,10 @@ export const DEFAULT_SELECTORS: OutreachSettings['selectors'] = {
     contact_warning: '[data-contact-info-warning-send-btn]',
     logged_out: 'a[href="/session/new"], a[href*="/signup"]',
   },
-  // Behance markup is not captured yet: the extension refuses to scan until
-  // card / board_url are filled in from a real snapshot
+  // Behance is read by its links, labels and field names (extension/behance.js),
+  // not by class names. Its inbox is not read yet: that needs a real snapshot.
   behance: {
-    board_url: 'https://www.behance.net/joblist?tracking_source=nav20',
-    card: '',
+    board_url: 'https://www.behance.net/joblist?jobType=freelance',
   },
 }
 

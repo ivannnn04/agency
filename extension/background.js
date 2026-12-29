@@ -5,6 +5,10 @@
 // restart loses nothing. One action at a time, human pauses between steps,
 // one pinned worker tab that Chrome is told not to discard.
 //
+// One Chrome profile = one person: their Dribbble account and their Behance
+// account, each paired with its own code. Everything that belongs to an
+// account (key, schedule, login, pause) lives in conns[platform].
+//
 // Decisions are made by the Gudrix server; this only reads pages and
 // presses buttons. It never opens links from briefs or messages: it only
 // navigates to the platform's own pages and URLs the platform gave.
@@ -13,6 +17,7 @@ const DEFAULT_SERVER = 'https://agency-omega-topaz.vercel.app'
 const VERSION = chrome.runtime.getManifest().version
 const ALLOWED = /^https:\/\/((www\.)?dribbble\.com|(www\.)?behance\.net)(\/|$)/
 const MIN = 60_000
+const NAME = { dribbble: 'Dribbble', behance: 'Behance' }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const human = (a = 1200, b = 3500) => sleep(a + Math.random() * (b - a))
@@ -22,6 +27,30 @@ const jitter = (base, spread) => base + Math.random() * spread
 const get = async k => (await chrome.storage.local.get(k))[k]
 const set = (k, v) => chrome.storage.local.set({ [k]: v })
 
+const PLATFORMS = ['dribbble', 'behance']
+const conns = async () => (await get('conns')) || {}
+const conn = async p => (await conns())[p] || null
+// changes to one account never wait on or overwrite the other one's
+let writing = Promise.resolve()
+function patch(p, change) {
+  const job = writing.then(async () => {
+    const all = await conns()
+    if (change === null) delete all[p]
+    else all[p] = { ...(all[p] || {}), ...change }
+    await set('conns', all)
+  })
+  writing = job.catch(() => {})
+  return job
+}
+// Up to 1.7 the extension held a single account at the top of the storage
+const OLD = ['token', 'account', 'cfg', 'who', 'paused', 'lastScan', 'nextScan', 'nextQueue', 'nextInbox', 'nextHeartbeat']
+let ready = null
+const migrate = () => ready ||= (async () => {
+  const old = await chrome.storage.local.get(OLD)
+  if (old.token && old.account?.platform && !(await get('conns'))) await patch(old.account.platform, old)
+  await chrome.storage.local.remove(OLD)
+})()
+
 async function log(line, level = 'info') {
   const logs = (await get('logs')) || []
   logs.unshift({ t: new Date().toISOString(), level, line: String(line).slice(0, 700) })
@@ -29,12 +58,11 @@ async function log(line, level = 'info') {
 }
 
 // ------------------------------------------------------------- server -----
-async function api(path, body = {}) {
+async function api(p, path, body = {}) {
   const server = (await get('server')) || DEFAULT_SERVER
-  const token = await get('token')
+  const { token, who } = (p && await conn(p)) || {}
   // who is logged in in this Chrome profile, as the last platform page showed:
   // the server pauses the account if the login changed or another profile uses it
-  const who = await get('who')
   const fresh = who && who.handle && Date.now() - (who.t || 0) < 6 * 3600_000
   const res = await fetch(`${server}/api/outreach/ext/${path}`, {
     method: 'POST',
@@ -44,8 +72,8 @@ async function api(path, body = {}) {
   })
   const data = await res.json().catch(() => ({}))
   if (res.status === 401) {
-    await set('token', null)
-    await log('Сервер не впізнав ключ — підключи розширення заново кодом з CRM', 'error')
+    if (p) await patch(p, null)
+    await log(`${NAME[p] || ''}: сервер не впізнав ключ — підключи заново кодом з CRM`, 'error')
     throw new Error('unpaired')
   }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
@@ -78,24 +106,34 @@ async function waitComplete(tabId, timeout = 45_000) {
   throw new Error('сторінка не завантажилась за 45 с')
 }
 
-async function go(url) {
+const FILES = ['page.js', 'behance.js']
+
+async function go(p, url) {
   if (!ALLOWED.test(url)) throw new Error(`адреса поза списком дозволених: ${url}`)
   const tabId = await workerTab()
   await chrome.tabs.update(tabId, { url, autoDiscardable: false })
   const t = await waitComplete(tabId)
+  if (p === 'behance' && /^https:\/\/([\w-]+\.)*adobe(login)?\.com\//.test(t.url || '')) {
+    await stopHere(p, { kind: 'logged_out', message: 'Behance просить увійти в Adobe: увійди руками в цьому профілі Chrome' })
+  }
   if (!ALLOWED.test(t.url || '')) throw new Error(`сторінка перекинула на ${t.url}`)
   await human(2500, 5000)   // let the page render like a person waiting
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['page.js'] })
+  await chrome.scripting.executeScript({ target: { tabId }, files: FILES })
+  if (p === 'dribbble') await noteLogin(p, tabId, 'whoami')
+  return tabId
+}
+
+// Which login this profile shows on the platform's own pages
+async function noteLogin(p, tabId, helper) {
   try {
-    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: () => window.__gx?.whoami?.() || null })
+    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: h => window.__gx?.[h]?.() || null, args: [helper] })
     const w = res?.result
     if (w && w.handle) {
-      const prev = await get('who')
-      if (prev?.handle && prev.handle.toLowerCase() !== w.handle.toLowerCase()) await log(`Увага: у цьому Chrome тепер увійдено як @${w.handle} (було @${prev.handle})`, 'error')
-      await set('who', { handle: w.handle, logged_in: w.logged_in, t: Date.now() })
+      const prev = (await conn(p))?.who
+      if (prev?.handle && prev.handle.toLowerCase() !== w.handle.toLowerCase()) await log(`Увага: у ${NAME[p]} тепер увійдено як @${w.handle} (було @${prev.handle})`, 'error')
+      await patch(p, { who: { handle: w.handle, logged_in: w.logged_in, t: Date.now() } })
     }
   } catch { /* a page without the helper: nothing to report */ }
-  return tabId
 }
 
 // Runs a page.js helper. The page may have reloaded (a sent reply reloads the
@@ -109,37 +147,52 @@ async function call(tabId, fn, ...args) {
     })
     if (res?.result !== '__nogx__' && res?.result !== undefined) return res.result
     await waitComplete(tabId)
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['page.js'] })
+    await chrome.scripting.executeScript({ target: { tabId }, files: FILES })
   }
   throw new Error(`сторінка не відповіла (${fn})`)
 }
 
 // A stop event pauses only this account: tell the server and stop here
 class Stop extends Error { constructor(s) { super(s.message); this.stop = s } }
-async function checkStop(tabId, sel) {
-  const s = await call(tabId, 'detectStop', sel)
-  if (s) {
-    await api('stop', s).catch(() => {})
-    await set('paused', true)
-    await log(`⛔ ${s.message}`, 'error')
-    throw new Stop(s)
-  }
+async function checkStop(p, tabId, sel) {
+  const s = p === 'behance' ? await call(tabId, 'beStop') : await call(tabId, 'detectStop', sel)
+  if (s) await stopHere(p, s)
+}
+async function stopHere(p, s) {
+  await api(p, 'stop', s).catch(() => {})
+  await patch(p, { paused: true })
+  await log(`⛔ ${NAME[p]}: ${s.message}`, 'error')
+  throw new Stop(s)
 }
 
 // --------------------------------------------------------------- jobs -----
-async function scan(cfg) {
+async function scan(p, cfg) {
+  if (p === 'behance') return scanBehance(cfg)
   const sel = cfg.selectors
   if (!sel.card || !sel.board_url) {
-    await onceADay('noselectors', () => api('event', { kind: 'config', message: `Для ${cfg.account.platform} ще не задані селектори дошки — зніми розмітку (кнопка в розширенні) і передай в CRM`, urgent: true }))
+    await onceADay('noselectors', () => api(p, 'event', { kind: 'config', message: `Для ${cfg.account.platform} ще не задані селектори дошки — зніми розмітку (кнопка в розширенні) і передай в CRM`, urgent: true }))
     return
   }
-  const tabId = await go(sel.board_url)
-  await checkStop(tabId, sel)
+  const tabId = await go(p, sel.board_url)
+  await checkStop(p, tabId, sel)
   const r = await call(tabId, 'parseBoard', sel)
-  await api('jobs', { jobs: r.jobs, credits: r.credits })
+  await api(p, 'jobs', { jobs: r.jobs, credits: r.credits })
   await log(`Дошка: ${r.cards} карток, кредитів ${r.credits ?? '—'}`)
   if (r.cards === 0) {
-    await onceADay('emptyboard', () => api('event', { kind: 'scan_empty', message: 'Дошка прочиталась порожньою — можливо, змінилась розмітка. Зніми розмітку сторінки.', urgent: true }))
+    await onceADay('emptyboard', () => api(p, 'event', { kind: 'scan_empty', message: 'Дошка прочиталась порожньою — можливо, змінилась розмітка. Зніми розмітку сторінки.', urgent: true }))
+  }
+}
+
+async function scanBehance(cfg) {
+  const p = 'behance', set_url = cfg.selectors?.board_url || ''
+  const tabId = await go(p, /jobType=freelance/.test(set_url) ? set_url : 'https://www.behance.net/joblist?jobType=freelance')
+  await checkStop(p, tabId)
+  const r = await call(tabId, 'beBoard')
+  await noteLogin(p, tabId, 'beWho')
+  await api(p, 'jobs', { jobs: r.jobs, credits: null })
+  await log(`Behance: ${r.cards} вакансій, з них фриланс ${r.jobs.length}`)
+  if (r.cards === 0) {
+    await onceADay('emptybehance', () => api(p, 'event', { kind: 'scan_empty', message: 'Список вакансій Behance прочитався порожнім. Відкрий його, натисни «Зняти розмітку цієї сторінки» і передай файл.', urgent: true }))
   }
 }
 
@@ -151,15 +204,16 @@ async function onceADay(key, fn) {
 }
 
 // ------------------------------------------------------------ actions -----
-async function doAction(cfg, action) {
+async function doAction(plat, cfg, action) {
+  if (plat === 'behance') return behanceAction(cfg, action)
   const sel = cfg.selectors
   const p = action.payload || {}
-  const report = r => api('result', { action_id: action.id, ...r })
+  const report = r => api(plat, 'result', { action_id: action.id, ...r })
   let submitted = false
   try {
     if (action.kind === 'detail') {
-      const tabId = await go(p.url)
-      await checkStop(tabId, sel)
+      const tabId = await go(plat, p.url)
+      await checkStop(plat, tabId, sel)
       const d = await call(tabId, 'parseDetail', sel)
       await report({ ok: true, data: d })
       await log(`Сторінка джоби прочитана: ${d.client_name || 'ім\'я не знайдено'}`)
@@ -171,14 +225,14 @@ async function doAction(cfg, action) {
       // the brief's own page when we know its id (any board page); else the board
       const own = /^https:\/\/dribbble\.com\/browse-project-briefs\/\d+$/.test(p.url || '') ? p.url : null
       let page = own || sel.board_url
-      let tabId = await go(page)
-      await checkStop(tabId, sel)
+      let tabId = await go(plat, page)
+      await checkStop(plat, tabId, sel)
       let r = await call(tabId, 'prepareIntro', sel, id, p.url || null, key, p.message, p.cost_min, p.cost_max)
       if (!r.ok && !r.already && own && !r.status) {
         // the brief page did not have it: look on the board
         page = sel.board_url
-        tabId = await go(page)
-        await checkStop(tabId, sel)
+        tabId = await go(plat, page)
+        await checkStop(plat, tabId, sel)
         r = await call(tabId, 'prepareIntro', sel, id, p.url || null, key, p.message, p.cost_min, p.cost_max)
       }
       if (r.already) {
@@ -198,7 +252,7 @@ async function doAction(cfg, action) {
       let state = 'open', thread = sent.thread_url || null
       for (let i = 0; i < 2 && state === 'open'; i++) {
         await sleep(i ? 6000 : 2500)
-        tabId = await go(page)
+        tabId = await go(plat, page)
         const st = await call(tabId, 'cardState', sel, id, p.url || null, key)
         state = st.state
         thread = thread || st.thread_url || null
@@ -214,8 +268,8 @@ async function doAction(cfg, action) {
     }
 
     if (action.kind === 'followup') {
-      const tabId = await go(p.thread_url)
-      await checkStop(tabId, sel)
+      const tabId = await go(plat, p.thread_url)
+      await checkStop(plat, tabId, sel)
       // never twice: if this text is already in the conversation, it went
       if (await call(tabId, 'alreadySent', sel, p.message)) {
         await report({ ok: true })
@@ -254,21 +308,83 @@ async function doAction(cfg, action) {
   }
 }
 
+// A page draws menus and dialogs only while it is on screen: the worker tab
+// comes to the front of its window for the send, then the old tab is back
+async function onScreen(tabId, fn) {
+  const tab = await chrome.tabs.get(tabId)
+  const [before] = await chrome.tabs.query({ active: true, windowId: tab.windowId })
+  await chrome.tabs.update(tabId, { active: true })
+  try { return await fn() } finally {
+    if (before && before.id !== tabId) await chrome.tabs.update(before.id, { active: true }).catch(() => {})
+  }
+}
+
+async function behanceAction(cfg, action) {
+  const plat = 'behance', p = action.payload || {}
+  const report = r => api(plat, 'result', { action_id: action.id, ...r })
+  let submitted = false, outline = null
+  const need = r => { outline = r.outline || null; return new Error(r.error) }
+  try {
+    if (!/^https:\/\/www\.behance\.net\/joblist\//.test(p.url || '')) throw new Error('немає адреси вакансії')
+    const tabId = await go(plat, p.url)
+    await checkStop(plat, tabId)
+
+    if (action.kind === 'detail') {
+      const d = await call(tabId, 'beJob')
+      await report({ ok: true, data: d })
+      await log(`Вакансію Behance прочитано: ${d.title || 'без назви'}`)
+      return
+    }
+    if (action.kind !== 'bid') { await report({ ok: false, submitted: false, error: `на Behance ще не вмію: ${action.kind}` }); return }
+
+    await onScreen(tabId, async () => {
+      const r = await call(tabId, 'beFill', { id: p.external_id, message: p.message, scope: p.scope, price: p.cost_max })
+      if (r.already) {
+        await report({ ok: false, submitted: false, error: r.error, data: { already: true } })
+        await log('Behance: на цю вакансію вже подано — пропускаю')
+        return
+      }
+      if (!r.ok) throw need(r)
+      await human(5000, 11000)
+      // from here on the letter may be with the client: never repeated blindly.
+      // Not call(): that one runs a helper again when the page changes
+      submitted = true
+      const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: id => window.__gx.beSend(id), args: [String(p.external_id)] }).catch(() => [])
+      const s = res?.result
+      if (s?.notSent) { submitted = false; throw need(s) }
+      if (!s?.ok) {
+        await sleep(4000)
+        await go(plat, p.url)
+        await checkStop(plat, tabId)
+        const st = await call(tabId, 'beApplied')
+        if (!st.applied) throw s ? need(s) : new Error('сторінка змінилась під час подачі, підтвердження не видно')
+      }
+      await report({ ok: true, data: {} })
+      await log(`✅ Behance: пропозицію надіслано, $${r.price}`)
+    })
+  } catch (e) {
+    const data = outline ? { outline } : undefined
+    if (e instanceof Stop) { await report({ ok: false, submitted, error: e.message, stop: e.stop, data }).catch(() => {}); return }
+    await report({ ok: false, submitted, error: String(e.message || e), data }).catch(() => {})
+    await log(`Behance, ${action.kind}: ${e.message || e}`, 'error')
+  }
+}
+
 // -------------------------------------------------------------- inbox -----
-async function inbox(cfg) {
+async function inbox(p, cfg) {
   const sel = cfg.selectors
   if (!sel.inbox_url || !sel.inbox_row) return
-  const tabId = await go(sel.inbox_url)
-  await checkStop(tabId, sel)
+  const tabId = await go(p, sel.inbox_url)
+  await checkStop(p, tabId, sel)
   const rows = await call(tabId, 'parseInbox', sel)
-  const { open } = await api('inbox', { rows })
+  const { open } = await api(p, 'inbox', { rows })
   for (const url of open || []) {
     const row = rows.find(r => r.thread_url === url)
     await human(4000, 9000)
-    const t = await go(url)
-    await checkStop(t, sel)
+    const t = await go(p, url)
+    await checkStop(p, t, sel)
     const messages = await call(t, 'parseThread', sel)
-    await api('thread', { thread_url: url, time: row?.time, messages })
+    await api(p, 'thread', { thread_url: url, time: row?.time, messages })
   }
   await log(`Вхідні: ${rows.length} розмов, відкрито ${open?.length || 0}`)
 }
@@ -288,39 +404,18 @@ async function locked(fn, force) {
 }
 
 async function runTick(force) {
-  if (!(await get('token'))) return
+  await migrate()
   const ran = await locked(async () => {
-    const t = Date.now()
-    let cfg = await get('cfg')
-    try {
-      if (force || !cfg || t >= ((await get('nextHeartbeat')) || 0)) {
-        cfg = await api('heartbeat')
-        await set('cfg', cfg)
-        await set('paused', cfg.account.status !== 'active')
-        await set('nextHeartbeat', t + 5 * MIN)
-      }
-      if (cfg.account.status !== 'active') return
-      // 1) approved sends first — they are what the admin is waiting for
-      if (force === 'queue' || force === true || t >= ((await get('nextQueue')) || 0)) {
-        await set('nextQueue', t + 2 * MIN)
-        const { action } = await api('queue')
-        if (action) { await doAction(cfg, action); return }
-      }
-      // 2) the board: every scan_minutes from the CRM (default 15) plus a random spread
-      if (force === 'scan' || t >= ((await get('nextScan')) || 0)) {
-        const every = Math.max(10, Number(cfg.scan_minutes) || 60)
-        await set('nextScan', t + jitter(every * MIN, Math.max(2, every / 5) * MIN))
-        await set('lastScan', new Date().toISOString())
-        await scan(cfg)
-        return
-      }
-      // 3) the inbox: about every 15 minutes
-      if (force === 'inbox' || t >= ((await get('nextInbox')) || 0)) {
-        await set('nextInbox', t + jitter(14 * MIN, 4 * MIN))
-        await inbox(cfg)
-      }
-    } catch (e) {
-      if (!(e instanceof Stop) && e.message !== 'unpaired') await log(`Помилка: ${e.message || e}`, 'error')
+    // both accounts of this person get their turn; whoever waited goes first
+    const all = await conns()
+    const last = await get('lastPlatform')
+    const list = PLATFORMS.filter(p => all[p]?.token).sort((a, b) => Number(a === last) - Number(b === last))
+    const started = Date.now()
+    for (const p of list) {
+      if (Date.now() - started > 100_000) break   // the other one: next minute
+      await chrome.storage.session.set({ busy: Date.now() })
+      await set('lastPlatform', p)
+      await tickOne(p, force)
     }
   }, force)
   if (ran) {
@@ -329,6 +424,40 @@ async function runTick(force) {
       await chrome.storage.session.remove('pendingRun')
       await runTick(pendingRun)
     }
+  }
+}
+
+async function tickOne(p, force) {
+  const t = Date.now()
+  const c = await conn(p)
+  if (!c?.token) return
+  let cfg = c.cfg
+  try {
+    if (force || !cfg || t >= (c.nextHeartbeat || 0)) {
+      cfg = await api(p, 'heartbeat')
+      await patch(p, { cfg, paused: cfg.account.status !== 'active', nextHeartbeat: t + 5 * MIN })
+    }
+    if (cfg.account.status !== 'active') return
+    // 1) approved sends first — they are what the admin is waiting for
+    if (force === 'queue' || force === true || t >= (c.nextQueue || 0)) {
+      await patch(p, { nextQueue: t + 2 * MIN })
+      const { action } = await api(p, 'queue')
+      if (action) { await doAction(p, cfg, action); return }
+    }
+    // 2) the board: every scan_minutes from the CRM (default 15) plus a random spread
+    if (force === 'scan' || t >= (c.nextScan || 0)) {
+      const every = Math.max(10, Number(cfg.scan_minutes) || 60)
+      await patch(p, { nextScan: t + jitter(every * MIN, Math.max(2, every / 5) * MIN), lastScan: new Date().toISOString() })
+      await scan(p, cfg)
+      return
+    }
+    // 3) the inbox: about every 15 minutes
+    if (force === 'inbox' || t >= (c.nextInbox || 0)) {
+      await patch(p, { nextInbox: t + jitter(14 * MIN, 4 * MIN) })
+      await inbox(p, cfg)
+    }
+  } catch (e) {
+    if (!(e instanceof Stop) && e.message !== 'unpaired') await log(`${NAME[p]}: ${e.message || e}`, 'error')
   }
 }
 
@@ -348,7 +477,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   if (info.url === 'about:blank' || ALLOWED.test(info.url)) return
   await chrome.tabs.update(tabId, { url: 'about:blank' })
   await log(`Робоча вкладка пішла на ${info.url} — повернув на порожню`, 'error')
-  await api('event', { kind: 'offsite', message: `Робоча вкладка пішла на чужий сайт (${info.url.slice(0, 120)}) — зупинено`, urgent: true }).catch(() => {})
+  const p = (await get('lastPlatform')) || 'dribbble'
+  await api(p, 'event', { kind: 'offsite', message: `Робоча вкладка пішла на чужий сайт (${info.url.slice(0, 120)}) — зупинено`, urgent: true }).catch(() => {})
 })
 chrome.tabs.onCreated.addListener(async tab => {
   const worker = await get('workerTabId')
@@ -365,24 +495,26 @@ chrome.tabs.onRemoved.addListener(async tabId => {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     if (msg.type === 'pair') {
+      await migrate()
       await set('server', msg.server || DEFAULT_SERVER)
-      const r = await api('pair', { code: msg.code })
-      await set('token', r.token)
-      await set('account', r.account)
-      await set('nextScan', 0)   // read the board right away
+      const r = await api(null, 'pair', { code: msg.code })
+      // a new key starts clean and reads the board right away
+      await patch(r.account.platform, null)
+      await patch(r.account.platform, { token: r.token, account: r.account, nextScan: 0 })
       await log(`Підключено: ${r.account.platform} · ${r.account.handle}`)
       runTick(true)
       return { ok: true, account: r.account }
     }
     if (msg.type === 'unpair') {
-      await chrome.storage.local.clear()
+      if (PLATFORMS.includes(msg.platform)) await patch(msg.platform, null)
       return { ok: true }
     }
+    if (msg.type === 'state') { await migrate(); return { ok: true } }
     if (msg.type === 'run') { runTick(msg.what); return { ok: true } }
     if (msg.type === 'snapshot') {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
       if (!tab || !ALLOWED.test(tab.url || '')) return { ok: false, error: 'Відкрий сторінку Dribbble / Behance у цій вкладці' }
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['page.js'] })
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: FILES })
       const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.__gx.snapshot() })
       return { ok: true, ...res.result }
     }

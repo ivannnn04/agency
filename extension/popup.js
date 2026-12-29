@@ -4,26 +4,40 @@ const send = msg => chrome.runtime.sendMessage(msg)
 const fmt = t => t ? new Date(t).toLocaleString('uk-UA', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'
 const escapeHtml = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
+const NAME = { dribbble: 'Dribbble', behance: 'Behance' }
+
+function accountCard(p, c) {
+  if (!c?.token) return `<div class="status"><b>${NAME[p]}</b> <span style="color:#888">не підключено</span></div>`
+  const acc = c.cfg?.account || c.account || {}
+  const paused = c.paused || acc.status === 'paused'
+  const why = paused && acc.pause_reason
+    ? `<div style="color:#c0392b;font-size:12px;margin-top:4px">${escapeHtml(acc.pause_reason)}<br>${/wrong_account|same_login/.test(acc.pause_reason) ? 'Перевір, у який акаунт увійдено в цьому профілі Chrome, потім CRM → Акаунти → «Підтвердити новий вхід».' : 'Пройди перевірку або увійди руками, потім /resume у Telegram.'}</div>` : ''
+  return `<div class="status">
+    <div><span class="dot" style="background:${paused ? '#e67e22' : '#27ae60'}"></span><b>${NAME[p]} · ${escapeHtml(acc.handle || '')}</b> ${paused ? 'на паузі' : 'працює'}
+      <a href="#" data-unpair="${p}" style="float:right;color:#888;font-size:11px">відключити</a></div>${why}
+    <div style="color:#666;font-size:12px;margin-top:4px">Увійдено як: <b>${c.who?.handle ? '@' + escapeHtml(c.who.handle) : 'ще не видно'}</b></div>
+    <div style="color:#666;font-size:12px;margin-top:4px">Дошка: ${fmt(c.lastScan)} · наступна ≈ ${fmt(c.nextScan)}</div>
+  </div>`
+}
+
 async function render() {
-  const st = await chrome.storage.local.get(['token', 'account', 'server', 'cfg', 'lastScan', 'nextScan', 'logs', 'paused', 'who'])
-  $('server').value = st.server || DEFAULT_SERVER
-  if (!st.token) {
-    $('pair').classList.remove('hidden')
-    $('main').classList.add('hidden')
-    return
-  }
-  $('pair').classList.add('hidden')
-  $('main').classList.remove('hidden')
-  const acc = st.cfg?.account || st.account || {}
-  $('sub').textContent = `${acc.platform === 'behance' ? 'Behance' : 'Dribbble'} · ${acc.handle || ''}`
-  const paused = st.paused || acc.status === 'paused'
-  $('status').innerHTML =
-    `<div><span class="dot" style="background:${paused ? '#e67e22' : '#27ae60'}"></span><b>${paused ? 'На паузі' : 'Працює'}</b></div>` +
-    (paused && acc.pause_reason ? `<div style="color:#c0392b;font-size:12px;margin-top:4px">${escapeHtml(acc.pause_reason)}<br>${/wrong_account|same_login/.test(acc.pause_reason) ? 'Перевір, у який акаунт увійдено в цьому профілі Chrome, потім CRM → Акаунти → «Підтвердити новий вхід».' : 'Пройди перевірку руками, потім /resume у Telegram.'}</div>` : '') +
-    `<div style="color:#666;font-size:12px;margin-top:4px">У ${acc.platform === 'behance' ? 'Behance' : 'Dribbble'} увійдено як: <b>${st.who?.handle ? '@' + escapeHtml(st.who.handle) : 'ще не видно'}</b></div>` +
-    `<div style="color:#666;font-size:12px;margin-top:4px">Дошка: ${fmt(st.lastScan)} · наступна ≈ ${fmt(st.nextScan)}</div>`
-  $('logs').innerHTML = (st.logs || []).map(l =>
+  const { conns = {}, logs = [], server } = await chrome.storage.local.get(['conns', 'logs', 'server'])
+  if (document.activeElement !== $('server')) $('server').value = server || DEFAULT_SERVER
+  const on = ['dribbble', 'behance'].filter(p => conns[p]?.token)
+  $('accounts').innerHTML = ['dribbble', 'behance'].map(p => accountCard(p, conns[p])).join('')
+  $('pair').classList.toggle('hidden', on.length === 2)
+  $('main').classList.toggle('hidden', on.length === 0)
+  $('logs').innerHTML = logs.map(l =>
     `<div class="${l.level}">${fmt(l.t)} · ${escapeHtml(l.line)}</div>`).join('') || '<div>Журнал порожній</div>'
+}
+
+$('accounts').onclick = async e => {
+  const p = e.target.dataset?.unpair
+  if (!p) return
+  e.preventDefault()
+  if (!confirm(`Відключити ${NAME[p]} від CRM у цьому профілі?`)) return
+  await send({ type: 'unpair', platform: p })
+  render()
 }
 
 $('pairBtn').onclick = async () => {
@@ -37,6 +51,7 @@ $('pairBtn').onclick = async () => {
   const r = await send({ type: 'pair', code: $('code').value.trim(), server })
   $('pairBtn').disabled = false
   if (!r?.ok) { $('pairErr').textContent = r?.error || 'Не вдалося'; return }
+  $('code').value = ''
   render()
 }
 
@@ -57,11 +72,5 @@ $('snap').onclick = async () => {
   $('snapMsg').textContent = 'Файл збережено в Завантаження — передай його мені в чат.'
 }
 
-$('unpair').onclick = async () => {
-  if (!confirm('Відключити розширення від CRM?')) return
-  await send({ type: 'unpair' })
-  render()
-}
-
 chrome.storage.onChanged.addListener(render)
-render()
+send({ type: 'state' }).finally(render)

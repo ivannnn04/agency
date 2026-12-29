@@ -1,21 +1,22 @@
 # Gudrix Outreach — Chrome extension
 
-Reads the Dribbble board for the Gudrix CRM, sends bids and follow-ups the CRM
-approved, reads replies. All decisions are made by the CRM; see
+One extension for Dribbble and Behance: reads the boards for the Gudrix CRM, sends bids
+and follow-ups the CRM approved, reads replies. All decisions are made by the CRM; see
 `docs/outreach-autopilot.md`.
 
-## Install (once per account)
+## Install (once per person)
 
-1. Chrome → profile menu → **Add** a separate profile for this account. Sign in to Dribbble there.
+1. Chrome → profile menu → **Add** a separate profile for this account. Sign in to Dribbble and Behance there.
 2. In that profile open `chrome://extensions`, turn on **Developer mode**, click
    **Load unpacked** and choose this `extension` folder.
 3. Pin the extension (puzzle icon → pin).
 4. CRM → Аутріч → Автопілот → Акаунти → **Код підключення** → paste the code in the extension.
+   Do it twice: once with the code of the Dribbble account, once with the code of the Behance one.
 
 ## Several accounts (1.7+)
 
-One account = one Chrome profile = one copy of the extension with its own pairing code.
-Ten accounts are ten profiles (on one computer or several). Do not switch logins inside one
+One person = one Chrome profile = one copy of the extension with their Dribbble and Behance
+accounts, each with its own pairing code (1.8+). Ten people are ten profiles (on one computer or several). Do not switch logins inside one
 profile and do not log into the same Dribbble account in two profiles.
 
 - In the CRM add every account (Аутріч → Автопілот → Акаунти → «Додати акаунт»), set
@@ -49,8 +50,15 @@ Pass the check by hand in that profile, then send `/resume` to the bot.
 Button **«Зняти розмітку цієї сторінки»** saves the current Dribbble/Behance page (without scripts,
 images and password fields) to Downloads — used to check selectors against live markup.
 
-## Behance
+## Behance (1.8+)
 
-Behance forbids automation, so the extension does nothing there. The CRM (Аутріч → Автопілот → Behance)
-writes a letter for every Behance account from a pasted vacancy; a person copies it, sends it by hand and
-marks it as sent. Follow-ups are prepared the same way.
+Each scan reads the freelance job list; new jobs are opened to read the full text; an approved letter
+goes through «Apply on Behance»: description, message (1,000 characters at most), price (the top of the
+client's budget), 30% upfront, «Send Proposal». The send counts only after «Job Proposal Sent!» or
+«Applied on …» on the reloaded page. The first send of each account is a test one, approved by hand.
+
+- Set the Behance interface to English.
+- While a proposal is being sent the worker tab comes to the front of its window for about 20 seconds.
+- Behance's own guidelines forbid automation: an account may be limited or closed for it. A check
+  («are you human») or a sign-in page pauses the account until a person passes it.
+- The Behance inbox is not read yet, so replies are marked by hand and follow-ups do not go out.

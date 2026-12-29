@@ -153,7 +153,12 @@ function casesBlock(cases: CaseRow[]) {
 const senderBlock = (s: Sender) =>
   `SENDER: ${s.name}${s.lead ? ', design lead at Gudrix' : ', works at the Gudrix studio'}. The message ends with exactly these two lines:\n${s.name}\n${s.profileLine}\n`
 
-export interface BidDraft { bid: string; hook_type: string; case_codes: string[]; no_close_case: boolean }
+// Behance's message field holds 1,000 characters, links included
+const BEHANCE_LENGTH =
+  'LENGTH ON BEHANCE (overrides the format rules): the whole message with links, blank lines and signature must stay under 950 characters. ' +
+  'That leaves 45-65 words of prose and 5-7 words before each link; choose the shorter links when two fit equally well.\n'
+
+export interface BidDraft { bid: string; hook_type: string; case_codes: string[]; no_close_case: boolean; scope?: string }
 
 export async function writeBid(input: {
   job: { title?: string | null; brief?: string | null; budget_text?: string | null }
@@ -174,6 +179,7 @@ export async function writeBid(input: {
       `<brief>\nTitle: ${input.job.title ?? '—'}\nBudget: ${input.job.budget_text ?? '—'}\n` +
       `Client first name: ${input.firstName ?? 'unknown — do not address by name'}\n\n${(input.job.brief ?? '').slice(0, 6000)}\n</brief>\n\n` +
       senderBlock(input.sender) +
+      (platform === 'behance' ? BEHANCE_LENGTH : '') +
       (input.sender.lead ? '' : `Say once, in passing and not in the first sentence, that ${input.sender.name} works at Gudrix: the linked cases are the studio's work.\n`) +
       (input.others?.length
         ? `\n<colleagues_letters>\n${input.others.slice(-9).map(o => o.slice(0, 1400)).join('\n---\n')}\n</colleagues_letters>\n` +
@@ -192,9 +198,10 @@ export async function writeBid(input: {
           bid: { type: 'string', description: 'The full letter including the two signature lines, paragraphs separated by blank lines' },
           hook_type: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
           case_codes: { type: 'array', items: { type: 'string' }, description: 'Codes of the cases linked in the letter' },
+          ...(platform === 'behance' ? { scope: { type: 'string', description: 'One or two plain sentences, 20-60 words: what the work includes, for the "Description" field of the proposal form. No price, deadlines, links, contacts or greeting.' } } : {}),
           no_close_case: { type: 'boolean', description: 'True when no case in the library is close to this brief' },
         },
-        required: ['bid', 'hook_type', 'case_codes', 'no_close_case'],
+        required: ['bid', 'hook_type', 'case_codes', 'no_close_case', ...(platform === 'behance' ? ['scope'] : [])],
       },
     },
     maxTokens: 1200,
@@ -204,6 +211,7 @@ export async function writeBid(input: {
     hook_type: String(r.hook_type ?? ''),
     case_codes: Array.isArray(r.case_codes) ? r.case_codes.map(String) : [],
     no_close_case: !!r.no_close_case,
+    ...(r.scope ? { scope: String(r.scope).trim() } : {}),
   }
 }
 

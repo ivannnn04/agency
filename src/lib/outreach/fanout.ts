@@ -42,7 +42,7 @@ export async function stopOthers(job: Pick<Job, 'id' | 'raw'>, reason: string) {
   await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled', error: reason })
     .in('job_id', others).in('kind', ['bid', 'followup']).in('status', ['pending', 'draft'])
   await supabaseAdmin.from('outreach_jobs').update({ status: 'skipped', reject_reason: reason, updated_at: new Date().toISOString() })
-    .in('id', others).in('status', ['new', 'waiting', 'card', 'approved', 'draft'])
+    .in('id', others).in('status', ['new', 'waiting', 'card', 'approved'])
   await supabaseAdmin.from('outreach_proposals').update({ next_followup_at: null }).in('job_id', others)
 }
 
@@ -87,7 +87,8 @@ export interface Limits { auto_enabled: boolean; pass_limit: number; max_failure
 export async function freePlaces(acc: Account, s: Limits, exceptJob?: string): Promise<number> {
   if (acc.status !== 'active' || !acc.token_hash) return 0
   if (!acc.last_seen_at || Date.now() - new Date(acc.last_seen_at).getTime() > 30 * 60_000) return 0
-  if (acc.credits == null || acc.credits <= acc.min_credits) return 0
+  // Behance has no credits
+  if (acc.platform !== 'behance' && (acc.credits == null || acc.credits <= acc.min_credits)) return 0
   const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString()
   const { data: rows } = await supabaseAdmin.from('outreach_jobs').select('id, status, score')
     .eq('account_id', acc.id).in('status', ['new', 'processing', 'card', 'approved']).limit(300)

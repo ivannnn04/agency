@@ -105,7 +105,8 @@ NOT verified:
 - Live Dribbble markup. The selectors come from Kyrylo's November notes; send snapshots of
   the board, the open proposal form, /messages and one thread (extension → «Зняти розмітку»)
   to check them.
-- Behance: no selectors yet — the extension refuses to scan Behance until snapshots exist.
+- Behance: list, job page and sending work from extension 1.8.0 (`extension/behance.js`, by labels, not classes);
+  the inbox is not read yet, so no replies or follow-ups there until a snapshot of it exists.
 - Real Telegram and real Claude calls (shapes follow the docs and the existing code).
 
 Not built (from the doc): daily reconciliation report, importing cases from profile shots

@@ -65,7 +65,7 @@ export function validateMessage(text: string, opts: {
   const n = words(body)
   const [min, max] = opts.kind === 'bid' ? [45, 160] : [25, 95]
   if (n > max) problems.push(`${n} слів, максимум ${max - 10}`)
-  if (n < min && opts.kind === 'bid') problems.push(`${n} слів — закоротко, треба 80–150`)
+  if (n < min && opts.kind === 'bid') problems.push(`${n} слів — закоротко, треба ${platform === 'behance' ? '45–65' : '80–150'}`)
 
   // Opening: the hook, never a greeting card or an introduction
   const first = (nonEmpty[0] ?? '').toLowerCase()

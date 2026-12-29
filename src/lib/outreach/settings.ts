@@ -6,14 +6,13 @@ import { DEFAULT_SERVICES } from './filter'
 // without a deploy; anything missing falls back to these defaults.
 
 export interface OutreachSettings {
-  auto_enabled: boolean            // global switch (/auto on|off)
+  auto_enabled: boolean            // global switch (/auto on|off): off = nothing is written or sent
   bid_all: boolean                 // bid on every brief: no budget floor, no service filter, Claude does not reject
   every_account: boolean           // every account writes its own letter to every brief; off = one account per brief
-  followups_auto: boolean          // follow-ups go out by themselves
+  followups_auto: boolean          // follow-ups are written and sent; off = none at all
   budget_floor_usd: number
   services: string[]               // what we take on (filter.ts SERVICES keys)
-  min_score_auto: number           // score only sorts; below this a bid is a card
-  min_score_card: number           // below this the brief is dropped quietly (no Telegram card)
+  min_score_card: number           // below this the brief gets no letter
   pass_limit: number               // automatic bids per one board pass, per account
   max_failures_24h: number
   repeat_client_days: number
@@ -79,7 +78,6 @@ export const DEFAULTS: OutreachSettings = {
   followups_auto: true,
   budget_floor_usd: 500,
   services: DEFAULT_SERVICES,
-  min_score_auto: 60,
   min_score_card: 40,
   pass_limit: 2,
   max_failures_24h: 3,

@@ -54,7 +54,7 @@ images and password fields) to Downloads — used to check selectors against liv
 
 Each scan reads every page of the freelance job list; each new job is opened to read its full text;
 an approved letter goes through «Apply on Behance» → «Ask a question» → «Your Message» → «Send Message».
-The first send of each account is a test one, approved by hand.
+Nothing is approved by hand; until the first letter of an account is confirmed, its letters go one at a time.
 
 - Set the Behance interface to English.
 - While a letter is being sent the worker tab comes to the front of its window for about 20 seconds.

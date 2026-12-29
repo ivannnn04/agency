@@ -29,21 +29,21 @@ async function accountsMatching(arg: string): Promise<Account[]> {
 async function statusText() {
   const s = await getSettings()
   const accs = await accountsMatching('')
-  const { count: cards } = await supabaseAdmin.from('outreach_jobs').select('id', { count: 'exact', head: true }).eq('status', 'card')
+  const { count: cards } = await supabaseAdmin.from('outreach_jobs').select('id', { count: 'exact', head: true }).eq('status', 'waiting')
   const { count: queue } = await supabaseAdmin.from('outreach_actions').select('id', { count: 'exact', head: true }).in('status', ['pending', 'taken'])
   const stats = await accountStats(30).catch(() => ({} as Record<string, AccountStats>))
   const lines = accs.map(a => {
     const st = stats[a.id]
     return `${a.status === 'active' ? '🟢' : '⏸'} <b>${SOURCE[a.platform]} · ${esc(a.handle)}</b>` +
     (a.seen_handle ? ` · вхід @${esc(a.seen_handle)}` : '') +
-    `\n   авто: ${a.auto_send ? 'так' : 'ні'} · тест: ${a.test_passed ? '✅' : '—'} · кредити: ${a.credits ?? '—'}` +
+    `\n   перший лист: ${a.test_passed ? 'підтверджено' : 'ще не було'}${a.platform === 'behance' ? '' : ` · кредити: ${a.credits ?? '—'}`}` +
     `\n   на зв'язку: ${fmt(a.last_seen_at)} · дошка: ${fmt(a.last_scan_at)}` +
     `\n   30 днів: подано ${st?.sent ?? 0} · відповіли ${st?.replied ?? 0}${st?.sent ? ` (${Math.round(st.reply_rate * 100)}%)` : ''} · виграно ${st?.won ?? 0}` +
     ` · за добу ${st?.bids_24h ?? 0}/${a.daily_limit}` +
     (a.status === 'paused' ? `\n   пауза: ${esc(a.pause_reason)}${a.paused_until ? ` (до ${fmt(a.paused_until)})` : ''}` : '')
   })
   return `🛰 <b>Автопілот: ${s.auto_enabled ? 'увімкнено' : 'вимкнено'}</b> · поріг $${s.budget_floor_usd}\n` +
-    `Карток чекає: ${cards ?? 0} · у черзі на відправку: ${queue ?? 0}\n\n` +
+    `Чекають місця: ${cards ?? 0} · у черзі на відправку: ${queue ?? 0}\n\n` +
     (lines.join('\n\n') || 'Акаунтів ще немає — додай у CRM → Аутріч → Акаунти.')
 }
 
@@ -63,7 +63,7 @@ async function statsText() {
 
 const HELP =
   '/status — стан акаунтів\n/stats — статистика\n/auto on | off — автовідправка\n' +
-  '/resume [нік] — зняти паузу\n/pause [нік] — поставити на паузу\n/test [нік] — скинути тестову відправку\n' +
+  '/resume [нік] — зняти паузу\n/pause [нік] — поставити на паузу\n' +
   '/cancel — скасувати чергу відправок\n/tick — прогнати обробку зараз'
 
 async function command(chatId: number, text: string) {
@@ -78,7 +78,7 @@ async function command(chatId: number, text: string) {
       const on = /^(on|1|так|yes)$/i.test(arg)
       if (!/^(on|off|1|0|так|ні|yes|no)$/i.test(arg)) return reply(chatId, 'Напиши /auto on або /auto off')
       await setSetting('auto_enabled', on)
-      return reply(chatId, on ? '🤖 Автовідправку увімкнено (діє для акаунтів з увімкненим «авто» і пройденим тестом)' : '✋ Автовідправку вимкнено — усе приходитиме карткою')
+      return reply(chatId, on ? '🤖 Автопілот увімкнено: листи пишуться й відправляються самі, без підтверджень' : '✋ Автопілот вимкнено: нові листи не пишуться й не відправляються')
     }
     case '/resume': case '/pause': {
       const accs = await accountsMatching(arg)
@@ -89,15 +89,10 @@ async function command(chatId: number, text: string) {
       await supabaseAdmin.from('outreach_bot_accounts').update(patch).in('id', accs.map(a => a.id))
       return reply(chatId, `${cmd === '/resume' ? '▶️ Знято паузу' : '⏸ На паузі'}: ${accs.map(a => esc(a.handle)).join(', ')}`)
     }
-    case '/test': {
-      const accs = await accountsMatching(arg)
-      await supabaseAdmin.from('outreach_bot_accounts').update({ test_passed: false }).in('id', accs.map(a => a.id))
-      return reply(chatId, `Тестову відправку скинуто: ${accs.map(a => esc(a.handle)).join(', ') || '—'}. Наступний бід, який ти схвалиш кнопкою, буде тестовим.`)
-    }
     case '/cancel': {
       const { data } = await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled' }).in('status', ['pending', 'draft']).select('job_id, kind')
       const jobIds = (data ?? []).filter(a => a.kind === 'bid' && a.job_id).map(a => a.job_id)
-      if (jobIds.length) await supabaseAdmin.from('outreach_jobs').update({ status: 'card' }).in('id', jobIds).eq('status', 'approved')
+      if (jobIds.length) await supabaseAdmin.from('outreach_jobs').update({ status: 'skipped', reject_reason: 'скасовано (/cancel)' }).in('id', jobIds).eq('status', 'approved')
       return reply(chatId, `Скасовано дій у черзі: ${data?.length ?? 0}`)
     }
     case '/tick': {
@@ -153,7 +148,7 @@ export async function POST(req: NextRequest) {
         const replyTo = m.reply_to_message?.message_id
         if (replyTo && !m.text.startsWith('/')) {
           const { data: job } = await supabaseAdmin.from('outreach_jobs').select('id').eq('telegram_message_id', replyTo).maybeSingle()
-          if (job) await setManualBid(job.id, m.text)
+          if (job) await reply(m.chat.id, esc(await setManualBid(job.id, m.text)))
           else await reply(m.chat.id, 'Відповідати текстом можна тільки на картку біда.')
         } else {
           await command(m.chat.id, m.text)

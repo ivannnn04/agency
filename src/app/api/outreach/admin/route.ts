@@ -63,7 +63,7 @@ export async function GET(req: NextRequest) {
   }
 
   if (view === 'jobs') {
-    const status = req.nextUrl.searchParams.get('status') ?? 'card'
+    const status = req.nextUrl.searchParams.get('status') ?? 'waiting'
     const statuses = status.split(',')
     const { data, error } = await supabaseAdmin.from('outreach_jobs')
       .select('id, platform, external_id, url, title, brief, budget_text, budget_usd, client_name, status, reject_reason, score, score_reason, account_id, bid_text, bid_problem, created_at, updated_at')
@@ -82,7 +82,7 @@ export async function GET(req: NextRequest) {
   return bad('Unknown view')
 }
 
-const ACCOUNT_FIELDS = ['platform', 'handle', 'owner_name', 'sender_name', 'voice', 'auto_send', 'daily_limit', 'followup_daily_limit', 'min_credits', 'status', 'specialties']
+const ACCOUNT_FIELDS = ['platform', 'handle', 'owner_name', 'sender_name', 'voice', 'daily_limit', 'followup_daily_limit', 'min_credits', 'status', 'specialties']
 const NAME_HINT = 'Ім\'я в бідах пиши латинкою: ним підписується лист клієнту'
 const CATEGORY_KEYS = new Set(CATEGORIES.map(c => c.key).concat('other'))
 const CASE_FIELDS = ['account_id', 'platform', 'code', 'label', 'industry', 'kind', 'title', 'fits', 'url', 'extra_urls', 'proofs', 'active']
@@ -112,7 +112,6 @@ export async function POST(req: NextRequest) {
       }
       if (patch.status === 'active') Object.assign(patch, { pause_reason: null, paused_until: null })
       if (patch.status === 'paused') Object.assign(patch, { pause_reason: 'вручну з CRM' })
-      if ('test_passed' in body) patch.test_passed = !!body.test_passed
       const { error } = await supabaseAdmin.from('outreach_bot_accounts').update(patch).eq('id', id)
       if (error) return bad(error.message)
       return NextResponse.json({ ok: true })
@@ -168,10 +167,9 @@ export async function POST(req: NextRequest) {
     case 'job_skip': await skipJob(id); return NextResponse.json({ ok: true })
     case 'job_scam': await skipJob(id, true); return NextResponse.json({ ok: true })
     case 'job_rewrite': return NextResponse.json({ ok: true, message: await rewriteJob(id, body.note ? String(body.note) : undefined) })
-    case 'job_bid': await setManualBid(id, String(body.text ?? '')); return NextResponse.json({ ok: true })
+    case 'job_bid': return NextResponse.json({ ok: true, message: await setManualBid(id, String(body.text ?? '')) })
     case 'job_reconsider': {
       // a rejected job the admin wants after all → full processing, no filter
-      await supabaseAdmin.from('outreach_jobs').update({ status: 'card', reject_reason: null }).eq('id', id)
       return NextResponse.json({ ok: true, message: await rewriteJob(id, 'the admin picked this job by hand') })
     }
     case 'followup_decide': return NextResponse.json({ ok: true, message: await decideFollowup(id, !!body.send) })
@@ -196,7 +194,7 @@ export async function POST(req: NextRequest) {
       await tgApi('setMyCommands', {
         commands: [
           ['status', 'стан акаунтів'], ['stats', 'статистика'], ['auto', 'on | off — автовідправка'],
-          ['resume', 'зняти паузу'], ['pause', 'пауза'], ['test', 'скинути тестову відправку'],
+          ['resume', 'зняти паузу'], ['pause', 'пауза'],
           ['cancel', 'скасувати чергу'], ['tick', 'обробити зараз'],
         ].map(([command, description]) => ({ command, description })),
       })

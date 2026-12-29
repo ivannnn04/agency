@@ -12,7 +12,7 @@ import {
 interface Account {
   id: string; platform: 'dribbble' | 'behance'; handle: string; owner_name: string | null; sender_name: string | null
   voice: 'we' | 'i'; status: 'active' | 'paused'; pause_reason: string | null; paused_until: string | null
-  auto_send: boolean; daily_limit: number; followup_daily_limit: number; min_credits: number; credits: number | null
+  daily_limit: number; followup_daily_limit: number; min_credits: number; credits: number | null
   test_passed: boolean; ext_version: string | null; last_seen_at: string | null; last_scan_at: string | null; paired: boolean
   specialties?: string[] | null; seen_handle?: string | null; seen_handle_at?: string | null
 }
@@ -31,7 +31,7 @@ interface CaseRow {
   details?: string | null; shots?: { url: string; title: string; types?: string; summary?: string }[] | null
 }
 type Settings = Record<string, unknown> & {
-  auto_enabled: boolean; bid_all: boolean; every_account: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; min_score_card: number; pass_limit: number; scan_minutes: number
+  auto_enabled: boolean; bid_all: boolean; every_account: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_card: number; pass_limit: number; scan_minutes: number
   max_failures_24h: number; repeat_client_days: number; stop_topics: string[]; lead_magnets: string[]; identity: string
   services: string[]
   no_budget_cost: { min: number; max: number }; digest_hours: number; rate_limit_pause_hours: number
@@ -47,13 +47,13 @@ interface Overview {
 }
 
 const TABS = [
-  ['queue', 'Черга рішень'], ['rejected', 'Відсіяні'], ['accounts', 'Акаунти'],
+  ['queue', 'Черга'], ['rejected', 'Відсіяні'], ['accounts', 'Акаунти'],
   ['cases', 'Кейси'], ['settings', 'Налаштування'], ['log', 'Журнал'],
 ] as const
 type Tab = typeof TABS[number][0]
 
 const STATUS_LABEL: Record<string, string> = {
-  waiting: 'чекає місця в акаунта', new: 'нова', processing: 'обробляється', detail: 'читаю сторінку', card: 'чекає рішення', approved: 'у черзі на відправку',
+  waiting: 'чекає місця в акаунта', new: 'нова', processing: 'обробляється', detail: 'читаю сторінку', card: 'твій текст із зауваженням', approved: 'у черзі на відправку',
   failed: 'не надіслано', sent: 'надіслано', rejected: 'відсіяно', scam: 'скам', skipped: 'пропущено',
 }
 const fmt = (d: string | null) => d ? new Date(d).toLocaleString('uk-UA', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'
@@ -181,7 +181,7 @@ function Jobs({ ov, statuses, mode }: { ov: Overview; statuses: string; mode: 'q
           ))}
         </div>
       )}
-      {jobs.length === 0 && <p className="text-xs text-gray-300 py-6">{mode === 'queue' ? 'Рішень не чекає нічого' : 'Нічого не відсіяно'}</p>}
+      {jobs.length === 0 && <p className="text-xs text-gray-300 py-6">{mode === 'queue' ? 'Черга порожня' : 'Нічого не відсіяно'}</p>}
       {jobs.map(j => {
         const a = acc(j.account_id)
         const text = edits[j.id] ?? j.bid_text ?? ''
@@ -215,7 +215,7 @@ function Jobs({ ov, statuses, mode }: { ov: Overview; statuses: string; mode: 'q
                   value={text}
                   onChange={e => setEdits(x => ({ ...x, [j.id]: e.target.value }))}
                   rows={Math.min(10, Math.max(4, text.split('\n').length + 1))}
-                  placeholder="Біда ще немає — натисни «Переписати» або впиши свій текст"
+                  placeholder="Листа ще немає: CRM напише й надішле його сама"
                   className={`${input} mt-2 font-[inherit] leading-relaxed`}
                 />
                 <div className="flex gap-2 mt-2 flex-wrap">
@@ -223,13 +223,13 @@ function Jobs({ ov, statuses, mode }: { ov: Overview; statuses: string; mode: 'q
                     <button className={light} disabled={!!busy} onClick={async () => {
                       await act('job_bid', j.id, { text: edits[j.id] })
                       setEdits(x => { const n = { ...x }; delete n[j.id]; return n })
-                    }}><Save size={12} /> Зберегти текст</button>
+                    }}><Save size={12} /> Надіслати мій текст</button>
                   )}
                   <button className={dark} disabled={!!busy || !j.bid_text || ['approved', 'processing'].includes(j.status)} onClick={() => act('job_approve', j.id)}>
-                    {busy === j.id + 'job_approve' ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />} Надіслати
+                    {busy === j.id + 'job_approve' ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />} Надіслати поза чергою
                   </button>
                   <button className={light} disabled={!!busy} onClick={() => act('job_rewrite', j.id)}>
-                    {busy === j.id + 'job_rewrite' ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />} Переписати
+                    {busy === j.id + 'job_rewrite' ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />} Переписати й надіслати
                   </button>
                   <button className={light} disabled={!!busy} onClick={() => act('job_skip', j.id)}><SkipForward size={12} /> Пропустити</button>
                   <button className={`${light} text-red-500`} disabled={!!busy} onClick={() => act('job_scam', j.id)}><Ban size={12} /> Скам</button>
@@ -387,13 +387,8 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
               </div>
             )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">
-              <label className="text-[11px] text-gray-400 flex items-center gap-2 col-span-2 sm:col-span-1">
-                <input type="checkbox" checked={a.auto_send} onChange={e => update(a.id, { auto_send: e.target.checked })} />
-                Автовідправка
-              </label>
-              <span className="text-[11px] text-gray-400 flex items-center gap-1">
-                Тест: {a.test_passed ? <b className="text-teal-600">пройдено</b> : <b>ще ні</b>}
-                {a.test_passed && <button className="underline ml-1" onClick={() => update(a.id, { test_passed: false })}>скинути</button>}
+              <span className="text-[11px] text-gray-400 flex items-center gap-1 col-span-2">
+                Перший лист: {a.test_passed ? <b className="text-teal-600">підтверджено</b> : <b>ще не було, піде сам</b>}
               </span>
               <NumberField label="Автобідів / добу" value={a.daily_limit} onSave={v => update(a.id, { daily_limit: v })} />
               {a.platform !== 'behance' && <NumberField label="Мін. кредитів" value={a.min_credits} onSave={v => update(a.id, { min_credits: v })} />}
@@ -545,7 +540,7 @@ function SettingsTab({ ov, reload }: { ov: Overview; reload: () => void }) {
       <div className="bg-white rounded-2xl border border-gray-100 p-4 grid sm:grid-cols-2 gap-3">
         <label className="text-xs text-gray-600 flex items-center gap-2">
           <input type="checkbox" checked={s.auto_enabled} onChange={e => put('auto_enabled', e.target.checked)} />
-          Автовідправка біда (глобально, те саме що /auto on)
+          Автопілот: листи пишуться й відправляються самі, без підтверджень (те саме, що /auto on)
         </label>
         <label className="text-xs text-gray-600 flex items-center gap-2 sm:col-span-2">
           <input type="checkbox" checked={s.bid_all} onChange={e => put('bid_all', e.target.checked)} />
@@ -557,11 +552,10 @@ function SettingsTab({ ov, reload }: { ov: Overview; reload: () => void }) {
         </label>
         <label className="text-xs text-gray-600 flex items-center gap-2">
           <input type="checkbox" checked={s.followups_auto} onChange={e => put('followups_auto', e.target.checked)} />
-          Фолоуапи йдуть самі (інакше — картка в Telegram)
+          Фолоуапи (вимкнено: не пишуться зовсім)
         </label>
         <NumberField label="Поріг бюджету, $" value={s.budget_floor_usd} onSave={v => put('budget_floor_usd', v)} />
-        <NumberField label="Мін. оцінка для автовідправки (0–100)" value={s.min_score_auto} onSave={v => put('min_score_auto', v)} />
-        <NumberField label="Нижче цієї оцінки — тихо відсіяти, без картки (0–100)" value={s.min_score_card} onSave={v => put('min_score_card', v)} />
+        <NumberField label="Мін. оцінка, щоб писати лист (0–100)" value={s.min_score_card} onSave={v => put('min_score_card', v)} />
         <NumberField label="Автобідів за один прохід" value={s.pass_limit} onSave={v => put('pass_limit', v)} />
         <NumberField label="Сканувати дошку кожні, хв (мін. 10)" value={s.scan_minutes} onSave={v => put('scan_minutes', v)} />
         <NumberField label="Невдалих відправок за добу — стоп" value={s.max_failures_24h} onSave={v => put('max_failures_24h', v)} />

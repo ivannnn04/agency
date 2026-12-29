@@ -13,7 +13,7 @@ Chrome profile (one per account)          Gudrix CRM (Vercel)                   
    · alarm every minute                     src/lib/outreach/engine.ts             /api/outreach/telegram
    · board hourly ±12 min      ── jobs ──►    rules → scam memory → Claude score
    · inbox ~15 min             ◄─ action ─    → client name → Claude bid
-   · queue every 2 min                         → validateBid (code) → auto | card ──► card + buttons
+   · queue every 2 min                         → validateBid (code) → queue (no approvals)
    · one pinned worker tab     ── result ─►  proposals (CRM list), follow-ups,
                                               replies → lead + push + Telegram
 Supabase pg_cron every 15 min ──────────►  /api/cron/outreach: watchdog, digest,
@@ -34,32 +34,33 @@ hook type A–D never repeated twice in a row, no price / "concept" / contacts /
 is Croudy (AI-04) +60%. The case library (33 Dribbble + 12 Behance, `supabase/outreach_playbook_cases.sql`) lives in
 `outreach_cases`. Dribbble letters use only Dribbble cases and never mention Behance; Behance letters may use Behance
 and Dribbble cases. Budget floor $1,000, Cost Estimate = the client's budget (never below the floor), one follow-up
-after 2 days, never write to the same client twice. No close case → the letter goes without a link and comes as a card
-("бриф для Івана"). Each sent letter records its case codes and hook type in the proposal notes.
+after 2 days, never write to the same client twice. No close case → the three closest cases by task. Each sent letter records its case codes and hook type in the proposal notes.
 
 ## Rules (from Kyrylo's doc, as first implemented — superseded where the playbook differs)
 
 - Filter (`filter.ts`): website / landing / redesign / web UI pass; logo, illustration, video,
   mobile app, copywriting fail unless the brief is clearly also a website; e-commerce
   storefronts, "no agencies", geo limits and stop topics always fail; budget floor
-  `budget_floor_usd` (700); no budget → card only.
+  `budget_floor_usd` (700); no budget → only when it looks like a real company.
 - Scam memory: ≥60% overlap of significant words with a job marked 🚫 Скам.
 - Claude: score with `OUTREACH_SCORE_MODEL` (default claude-haiku-4-5), bid / follow-up with
   `OUTREACH_BID_MODEL` (default claude-sonnet-5), fallback `OUTREACH_FALLBACK_MODEL`
   (default claude-opus-5). SDK retries 3×, then the next model; if all fail the job waits
-  and retries with backoff; after 4 failed passes it becomes a card. Brief = data in tags.
+  and retries with backoff for up to 72 h. Brief = data in tags.
   Client messages never go to Claude.
 - Bid check (`validate.ts`): ≤75 words; "Hello <first name>!" (never "Hi" — Ivan's rule,
   Kyrylo's doc says Hi); links only from cases; at least 2 case links; exactly one proof line,
   verbatim; no price, contacts, messengers, call request, %, multipliers; ≤1 emoji; banned
-  phrases; a platform name only if a used case mentions it. Fail → one more try with the
-  reasons → card.
-- Auto send needs all of: global `/auto on`, account auto ON, account active, test send
-  passed, budget ≥ floor, score ≥ `min_score_auto`, credits known and > account minimum,
-  < daily limit (10), < per-pass limit (2 per 45 min), < 3 failures in 24 h, client not
-  bid on in 14 days.
-- Test send: the first bid approved by a button on an account is the test; no follow-ups
-  for it. `/test` resets.
+  phrases; a platform name only if a used case mentions it. Fail → up to two more tries with
+  the reasons, up to three rounds, then the brief is dropped with the reason in «Відсіяні».
+- **No approvals (since 29.12.2026, Ivan's rule).** Every letter that passes the check goes out by
+  itself on every account, follow-ups too. The only switches are the global `/auto on|off` (off =
+  nothing is written or sent) and an account's pause. A letter waits by itself (`waiting`) when there is no
+  room: daily limit, 2 per 45 min, credits, 3 failures in 24 h, account paused or offline. Until the
+  platform has confirmed an account's first letter (`test_passed`), its letters go one at a time.
+  The column `auto_send` is no longer used. A client already written to is skipped.
+- Cases: Behance letters may link every active case (Behance and Dribbble); Dribbble letters only Dribbble shots.
+- Buttons in the CRM («Надіслати поза чергою», «Переписати й надіслати», own text) are optional and skip the queue.
 - Follow-ups: FU1 day 3 (≤70 words), FU2 day 7 (≤50, ends "Is this still open, or have you
   picked someone?"), FU3 day 14 (≤25, no links). Not if our last message is younger than
   48 h; 1 open per account, ≤5 a day; only for bids the system sent; a reply cancels them.

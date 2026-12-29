@@ -18,10 +18,6 @@ export const COPY_LIKE = `%${MARK}%`
 // Older briefs are not answered by accounts that saw them late, and a letter
 // that waited this long for a free place is dropped
 export const FRESH_HOURS = 72
-// An account that does not send by itself yet: how many letters may wait for
-// the admin's decision at once (one before its test send)
-const OPEN_CARDS = 5
-
 const briefId = (job: Pick<Job, 'id' | 'raw'>) => job.raw?.brief_id || job.id
 
 // All rows of the same brief, this one included
@@ -85,22 +81,24 @@ export interface Limits { auto_enabled: boolean; pass_limit: number; max_failure
 
 // How many more letters this account may take on now
 export async function freePlaces(acc: Account, s: Limits, exceptJob?: string): Promise<number> {
-  if (acc.status !== 'active' || !acc.token_hash) return 0
+  if (!s.auto_enabled || acc.status !== 'active' || !acc.token_hash) return 0
   if (!acc.last_seen_at || Date.now() - new Date(acc.last_seen_at).getTime() > 30 * 60_000) return 0
   // Behance has no credits
   if (acc.platform !== 'behance' && (acc.credits == null || acc.credits <= acc.min_credits)) return 0
   const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString()
-  const { data: rows } = await supabaseAdmin.from('outreach_jobs').select('id, status, score')
-    .eq('account_id', acc.id).in('status', ['new', 'processing', 'card', 'approved']).limit(300)
-  // a brief nobody has judged yet may still be rejected: it takes no place
-  const open = (rows ?? []).filter(j => j.id !== exceptJob && !(j.status === 'new' && j.score == null))
+  const { data: rows } = await supabaseAdmin.from('outreach_jobs').select('id, status, score, bid_attempts')
+    .eq('account_id', acc.id).in('status', ['new', 'processing', 'approved']).limit(300)
+  // a brief nobody has judged yet may still be rejected, and a letter put off
+  // for a rewrite is checked again on its turn: they take no place
+  const open = (rows ?? []).filter(j => j.id !== exceptJob && !(j.status === 'new' && (j.score == null || j.bid_attempts > 0)))
   const writing = open.filter(j => j.status === 'new' || j.status === 'processing').length
-  if (!acc.test_passed) return 1 - open.length
-  if (!s.auto_enabled || !acc.auto_send) return OPEN_CARDS - open.length
   const { data: acts } = await supabaseAdmin.from('outreach_actions').select('kind, status, approved_via, created_at')
     .eq('account_id', acc.id).in('kind', ['bid', 'followup']).neq('status', 'cancelled').gte('created_at', ago(24)).limit(500)
   const list = acts ?? []
   if (list.filter(a => a.status === 'failed').length >= s.max_failures_24h) return 0
+  // until the platform has confirmed the first letter of this account, one at
+  // a time: a broken form costs one brief, not ten
+  if (!acc.test_passed) return 1 - open.length
   const auto = list.filter(a => a.kind === 'bid' && a.approved_via === 'auto')
   const lately = Date.now() - 0.75 * 3600_000
   return Math.min(

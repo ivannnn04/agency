@@ -34,6 +34,8 @@ async function statusText() {
   const stats = await accountStats(30).catch(() => ({} as Record<string, AccountStats>))
   const lines = accs.map(a => {
     const st = stats[a.id]
+    if (a.platform === 'behance') return `${a.status === 'active' ? '✍️' : '⏸'} <b>Behance · ${esc(a.handle)}</b>\n   чернетки в CRM, надсилає людина` +
+      `\n   30 днів: подано ${st?.sent ?? 0} · відповіли ${st?.replied ?? 0} · виграно ${st?.won ?? 0}`
     return `${a.status === 'active' ? '🟢' : '⏸'} <b>${SOURCE[a.platform]} · ${esc(a.handle)}</b>` +
     (a.seen_handle ? ` · вхід @${esc(a.seen_handle)}` : '') +
     `\n   авто: ${a.auto_send ? 'так' : 'ні'} · тест: ${a.test_passed ? '✅' : '—'} · кредити: ${a.credits ?? '—'}` +

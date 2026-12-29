@@ -42,7 +42,7 @@ export async function stopOthers(job: Pick<Job, 'id' | 'raw'>, reason: string) {
   await supabaseAdmin.from('outreach_actions').update({ status: 'cancelled', error: reason })
     .in('job_id', others).in('kind', ['bid', 'followup']).in('status', ['pending', 'draft'])
   await supabaseAdmin.from('outreach_jobs').update({ status: 'skipped', reject_reason: reason, updated_at: new Date().toISOString() })
-    .in('id', others).in('status', ['new', 'waiting', 'card', 'approved'])
+    .in('id', others).in('status', ['new', 'waiting', 'card', 'approved', 'draft'])
   await supabaseAdmin.from('outreach_proposals').update({ next_followup_at: null }).in('job_id', others)
 }
 
@@ -56,17 +56,22 @@ export const latinName = (s: string | null | undefined) => {
   return LATIN.test(n) ? n : null
 }
 
-// The name and the profile a letter is signed with. The oldest account of a
-// platform is Ivan's studio account; any other one needs the name of its
-// owner, otherwise a colleague's letter would be signed "Ivan".
+// The name and the profile a letter is signed with. Ivan's studio account is
+// the one whose nick is in the playbook (on Dribbble also the oldest one, that
+// was connected first); any other needs the name of its owner, otherwise a
+// colleague's letter would be signed "Ivan".
 export async function senderOf(acc: Account | null, platform: string): Promise<Sender | null> {
   const p = platform === 'behance' ? 'behance' : 'dribbble'
   const studio = { name: 'Ivan', profileUrl: PROFILE_URL[p], profileLine: PROFILE_LINE[p], lead: true }
   if (!acc) return studio
-  const { data } = await supabaseAdmin.from('outreach_bot_accounts').select('id').eq('platform', acc.platform)
-    .order('created_at', { ascending: true }).limit(1)
   const named = latinName(acc.sender_name)
-  if (data?.[0]?.id === acc.id) return { ...studio, name: named ?? studio.name }
+  const studioNick = PROFILE_URL[p].split('/').pop()!
+  let lead = [acc.seen_handle, acc.handle].some(h => String(h ?? '').trim().replace(/^@/, '').toLowerCase() === studioNick)
+  if (!lead && p === 'dribbble') {
+    const { data } = await supabaseAdmin.from('outreach_bot_accounts').select('id').eq('platform', p).order('created_at', { ascending: true }).limit(1)
+    lead = data?.[0]?.id === acc.id
+  }
+  if (lead) return { ...studio, name: named ?? studio.name }
   const name = named ?? latinName(acc.owner_name)
   const nick = [acc.seen_handle, acc.handle].map(h => String(h ?? '').trim().replace(/^@/, '')).find(h => /^[A-Za-z0-9][A-Za-z0-9_-]{1,59}$/.test(h))
   if (!name || !nick) return null

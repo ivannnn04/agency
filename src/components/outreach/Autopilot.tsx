@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import BehanceDrafts from './BehanceDrafts'
 import {
   Loader2, Send, RefreshCw, SkipForward, Ban, Plus, Trash2, Copy, Check, Pause, Play, Bot, Save, RotateCcw,
 } from 'lucide-react'
@@ -47,7 +48,7 @@ interface Overview {
 }
 
 const TABS = [
-  ['queue', 'Черга рішень'], ['rejected', 'Відсіяні'], ['accounts', 'Акаунти'],
+  ['queue', 'Черга рішень'], ['behance', 'Behance'], ['rejected', 'Відсіяні'], ['accounts', 'Акаунти'],
   ['cases', 'Кейси'], ['settings', 'Налаштування'], ['log', 'Журнал'],
 ] as const
 type Tab = typeof TABS[number][0]
@@ -107,7 +108,7 @@ export default function Autopilot() {
           <Bot size={13} /> Автопілот {ov.settings.auto_enabled ? 'увімкнено' : 'вимкнено'}
         </span>
         <span className="text-xs text-gray-400">
-          {ov.accounts.filter(a => a.paired).length} з {ov.accounts.length} акаунтів підключено · поріг ${ov.settings.budget_floor_usd}
+          {ov.accounts.filter(a => a.paired && a.platform !== 'behance').length} з {ov.accounts.filter(a => a.platform !== 'behance').length} акаунтів Dribbble підключено · поріг ${ov.settings.budget_floor_usd}
         </span>
         <button className={`${light} ml-auto`} onClick={async () => { await admin({ op: 'tick' }).catch(e => setError(e.message)); setNow(Date.now()) }}>
           <RefreshCw size={12} /> Обробити зараз
@@ -129,6 +130,7 @@ export default function Autopilot() {
       </div>
 
       {tab === 'queue' && <Jobs ov={ov} statuses="card,failed,approved,detail,new,processing,waiting" mode="queue" />}
+      {tab === 'behance' && <BehanceDrafts accounts={ov.accounts} toAccounts={() => setTab('accounts')} />}
       {tab === 'rejected' && <Jobs ov={ov} statuses="rejected,scam,skipped" mode="rejected" />}
       {tab === 'accounts' && <Accounts ov={ov} reload={() => setNow(Date.now())} />}
       {tab === 'cases' && <Cases ov={ov} reload={() => setNow(Date.now())} />}
@@ -298,7 +300,7 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
                     <td className="px-3 py-2 text-right tabular-nums font-semibold">{st?.sent ? pct(st.reply_rate) : '—'}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{st?.won ?? 0}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{st?.revenue ? `$${Math.round(st.revenue).toLocaleString('en-US')}` : '—'}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{st?.bids_24h ?? 0} / {a.daily_limit}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{a.platform === 'behance' ? '—' : `${st?.bids_24h ?? 0} / ${a.daily_limit}`}</td>
                     <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{a.seen_handle ? `@${a.seen_handle}` : '—'}</td>
                   </tr>
                 )
@@ -316,25 +318,26 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
         const online = a.last_seen_at && clock - new Date(a.last_seen_at).getTime() < 30 * 60_000
         const st = stats[a.id]
         const specs = a.specialties ?? []
+        const hand = a.platform === 'behance'   // written here, sent by a person: no extension
         const loginPause = a.status === 'paused' && /^(wrong_account|same_login)/.test(a.pause_reason ?? '')
         return (
           <div key={a.id} className="bg-white rounded-2xl border border-gray-100 p-4">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className={`w-2 h-2 rounded-full ${!a.paired ? 'bg-gray-300' : a.status === 'paused' ? 'bg-amber-500' : online ? 'bg-emerald-500' : 'bg-red-500'}`} />
+              <span className={`w-2 h-2 rounded-full ${!a.paired && !hand ? 'bg-gray-300' : hand ? (a.status === 'paused' ? 'bg-amber-500' : 'bg-emerald-500') : a.status === 'paused' ? 'bg-amber-500' : online ? 'bg-emerald-500' : 'bg-red-500'}`} />
               <p className="text-sm font-semibold text-gray-900">{a.platform === 'dribbble' ? 'Dribbble' : 'Behance'} · {a.handle}</p>
               <span className="text-[11px] text-gray-400">
-                {a.paired ? `на зв'язку ${ago(a.last_seen_at)} · дошка ${ago(a.last_scan_at)} · кредитів ${a.credits ?? '—'}${a.ext_version ? ` · v${a.ext_version}` : ''}` : 'розширення не підключено'}
+                {hand ? 'CRM пише листи, надсилає людина: вкладка «Behance»' : a.paired ? `на зв'язку ${ago(a.last_seen_at)} · дошка ${ago(a.last_scan_at)} · кредитів ${a.credits ?? '—'}${a.ext_version ? ` · v${a.ext_version}` : ''}` : 'розширення не підключено'}
               </span>
               <div className="ml-auto flex gap-1.5">
-                <button className={light} onClick={async () => {
+                {!hand && <button className={light} onClick={async () => {
                   const r = await admin({ op: 'account_pair_code', id: a.id }).catch(e => { setErr(e.message); return null })
                   if (r) { setCodes(c => ({ ...c, [a.id]: { code: r.code, expires: r.expires } })); reload() }
-                }}>Код підключення</button>
+                }}>Код підключення</button>}
                 {a.status === 'active'
                   ? <button className={light} onClick={() => update(a.id, { status: 'paused' })}><Pause size={12} /> Пауза</button>
                   : <button className={light} onClick={() => update(a.id, { status: 'active' })}><Play size={12} /> Продовжити</button>}
                 <button className={`${light} text-red-400`} onClick={async () => {
-                  if (!confirm(`Видалити акаунт ${a.handle}? Розширення відключиться.`)) return
+                  if (!confirm(`Видалити акаунт ${a.handle}?${hand ? '' : ' Розширення відключиться.'}`)) return
                   await admin({ op: 'account_delete', id: a.id }); reload()
                 }}><Trash2 size={12} /></button>
               </div>
@@ -342,7 +345,7 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
             {a.status === 'paused' && a.pause_reason && (
               <p className="text-xs text-amber-700 mt-2">⏸ {a.pause_reason}{a.paused_until ? ` · продовжить сам ${fmt(a.paused_until)}` : loginPause ? ' · перевір, у який акаунт увійдено в цьому профілі Chrome' : ' · пройди перевірку руками в цьому Chrome і натисни «Продовжити» (або /resume)'}</p>
             )}
-            <div className="flex items-center gap-2 flex-wrap mt-2 text-[11px] text-gray-500">
+            {!hand && <div className="flex items-center gap-2 flex-wrap mt-2 text-[11px] text-gray-500">
               <span>У браузері увійдено як: <b className="text-gray-800">{a.seen_handle ? `@${a.seen_handle}` : 'ще не видно'}</b>{a.seen_handle_at ? ` · ${ago(a.seen_handle_at)}` : ''}</span>
               {(a.seen_handle || loginPause) && (
                 <button className="underline hover:text-gray-800" onClick={async () => {
@@ -351,8 +354,8 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
                 }}>Підтвердити новий вхід</button>
               )}
               {a.paired && !a.ext_version?.match(/^1\.(7|8|9)|^[2-9]\./) && <span className="text-amber-600">онови розширення до 1.7.0, щоб бачити вхід</span>}
-            </div>
-            <div className="mt-2">
+            </div>}
+            {!hand && <div className="mt-2">
               <p className="text-[11px] text-gray-400 mb-1">Що подає {specs.length === 0 && <span>— усе</span>}</p>
               <div className="flex flex-wrap gap-1.5">
                 {cats.map(c => {
@@ -365,7 +368,7 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
                   )
                 })}
               </div>
-            </div>
+            </div>}
             {st && st.sent > 0 && (
               <div className="mt-2 text-[11px] text-gray-500">
                 <p>30 днів: подано <b>{st.sent}</b> (за 7 днів {st.sent_7d}) · відповіли <b>{st.replied}</b> ({pct(st.reply_rate)}) · виграно <b>{st.won}</b>{st.queued ? ` · у черзі ${st.queued}` : ''}</p>
@@ -386,7 +389,7 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
               </div>
             )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">
-              <label className="text-[11px] text-gray-400 flex items-center gap-2 col-span-2 sm:col-span-1">
+              {!hand && <><label className="text-[11px] text-gray-400 flex items-center gap-2 col-span-2 sm:col-span-1">
                 <input type="checkbox" checked={a.auto_send} onChange={e => update(a.id, { auto_send: e.target.checked })} />
                 Автовідправка
               </label>
@@ -395,14 +398,14 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
                 {a.test_passed && <button className="underline ml-1" onClick={() => update(a.id, { test_passed: false })}>скинути</button>}
               </span>
               <NumberField label="Автобідів / добу" value={a.daily_limit} onSave={v => update(a.id, { daily_limit: v })} />
-              <NumberField label="Мін. кредитів" value={a.min_credits} onSave={v => update(a.id, { min_credits: v })} />
+              <NumberField label="Мін. кредитів" value={a.min_credits} onSave={v => update(a.id, { min_credits: v })} /></>}
               <NumberField label="Фолоуапів / добу" value={a.followup_daily_limit} onSave={v => update(a.id, { followup_daily_limit: v })} />
               <TextField label="Ім'я в бідах (латинкою, підпис листа)" value={a.sender_name ?? ''} onSave={v => update(a.id, { sender_name: v || null })} />
-              <label className="text-[11px] text-gray-400">Голос
+              {!hand && <label className="text-[11px] text-gray-400">Голос
                 <select value={a.voice} onChange={e => update(a.id, { voice: e.target.value })} className={input}>
                   <option value="we">«we» — студія</option><option value="i">«I» — перша особа</option>
                 </select>
-              </label>
+              </label>}
             </div>
           </div>
         )

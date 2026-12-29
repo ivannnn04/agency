@@ -48,3 +48,9 @@ Pass the check by hand in that profile, then send `/resume` to the bot.
 
 Button **«Зняти розмітку цієї сторінки»** saves the current Dribbble/Behance page (without scripts,
 images and password fields) to Downloads — used to check selectors against live markup.
+
+## Behance
+
+Behance forbids automation, so the extension does nothing there. The CRM (Аутріч → Автопілот → Behance)
+writes a letter for every Behance account from a pasted vacancy; a person copies it, sends it by hand and
+marks it as sent. Follow-ups are prepared the same way.

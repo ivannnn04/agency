@@ -22,16 +22,26 @@ function accountCard(p, c) {
   </div>`
 }
 
+// lines written before 1.9 carry no site
+const siteOf = l => l.p || (/behance/i.test(l.line) ? 'behance' : 'dribbble')
+
 async function render() {
-  const { conns = {}, logs = [], server } = await chrome.storage.local.get(['conns', 'logs', 'server'])
+  const { conns = {}, logs = [], server, tab } = await chrome.storage.local.get(['conns', 'logs', 'server', 'tab'])
   if (document.activeElement !== $('server')) $('server').value = server || DEFAULT_SERVER
   const on = ['dribbble', 'behance'].filter(p => conns[p]?.token)
   $('accounts').innerHTML = ['dribbble', 'behance'].map(p => accountCard(p, conns[p])).join('')
   $('pair').classList.toggle('hidden', on.length === 2)
   $('main').classList.toggle('hidden', on.length === 0)
-  $('logs').innerHTML = logs.map(l =>
-    `<div class="${l.level}">${fmt(l.t)} · ${escapeHtml(l.line)}</div>`).join('') || '<div>Журнал порожній</div>'
+  const site = conns[tab]?.token ? tab : on[0] || 'dribbble'
+  document.querySelectorAll('[data-site]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.site === site)))
+  document.querySelectorAll('[data-run]').forEach(b => { b.dataset.for = site })
+  // the Behance inbox is not read yet
+  document.querySelector('[data-run="inbox"]').classList.toggle('hidden', site === 'behance')
+  $('logs').innerHTML = logs.filter(l => siteOf(l) === site).map(l =>
+    `<div class="${l.level}">${fmt(l.t)} · ${escapeHtml(l.line)}</div>`).join('') || `<div>${conns[site]?.token ? 'Журнал порожній' : `${NAME[site]} не підключено`}</div>`
 }
+
+document.querySelectorAll('[data-site]').forEach(b => { b.onclick = () => chrome.storage.local.set({ tab: b.dataset.site }) })
 
 $('accounts').onclick = async e => {
   const back = e.target.dataset?.resume
@@ -65,7 +75,7 @@ $('pairBtn').onclick = async () => {
 }
 
 document.querySelectorAll('[data-run]').forEach(b => {
-  b.onclick = async () => { b.disabled = true; await send({ type: 'run', what: b.dataset.run }); setTimeout(() => { b.disabled = false; render() }, 1500) }
+  b.onclick = async () => { b.disabled = true; await send({ type: 'run', what: b.dataset.run, platform: b.dataset.for }); setTimeout(() => { b.disabled = false; render() }, 1500) }
 })
 
 $('snap').onclick = async () => {

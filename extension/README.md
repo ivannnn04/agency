@@ -50,15 +50,14 @@ Pass the check by hand in that profile, then send `/resume` to the bot.
 Button **«Зняти розмітку цієї сторінки»** saves the current Dribbble/Behance page (without scripts,
 images and password fields) to Downloads — used to check selectors against live markup.
 
-## Behance (1.8+)
+## Behance (1.9+)
 
-Each scan reads the freelance job list; new jobs are opened to read the full text; an approved letter
-goes through «Apply on Behance»: description, message (1,000 characters at most), price (the top of the
-client's budget), 30% upfront, «Send Proposal». The send counts only after «Job Proposal Sent!» or
-«Applied on …» on the reloaded page. The first send of each account is a test one, approved by hand.
+Each scan reads every page of the freelance job list; each new job is opened to read its full text;
+an approved letter goes through «Apply on Behance» → «Ask a question» → «Your Message» → «Send Message».
+The first send of each account is a test one, approved by hand.
 
 - Set the Behance interface to English.
-- While a proposal is being sent the worker tab comes to the front of its window for about 20 seconds.
+- While a letter is being sent the worker tab comes to the front of its window for about 20 seconds.
 - Behance's own guidelines forbid automation: an account may be limited or closed for it. A check
   («are you human») or a sign-in page pauses the account until a person passes it.
 - The Behance inbox is not read yet, so replies are marked by hand and follow-ups do not go out.

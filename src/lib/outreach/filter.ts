@@ -80,7 +80,7 @@ const SCAM_HINT: [RegExp, string][] = [
 // Dribbble's own category of a brief that is never our work
 const OFF_CATEGORY = /illustration|animation|motion|video|3d|print|packaging|presentation|social|photo|writing|copy|marketing/i
 
-export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFloor: number; services?: string[]; bidAll?: boolean; category?: string | null }):
+export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFloor: number; services?: string[]; bidAll?: boolean; category?: string | null; titleOnly?: boolean }):
   { pass: boolean; reason?: string; scam?: boolean; noBudget?: boolean } {
   const text = `${job.title ?? ''}\n${job.brief ?? ''}`
   if (text.replace(/\s+/g, '').length < 40) return { pass: false, reason: 'сміття: майже немає тексту' }
@@ -102,7 +102,8 @@ export function ruleFilter(job: JobLike, opts: { stopTopics: string[]; budgetFlo
   if (!titleOurs) for (const [re, why] of OFF_PROFILE) if (re.test(title)) return { pass: false, reason: `не наш профіль: ${why}` }
   const hits = SERVICES.filter(sv => sv.re.test(text) || (opts.category ? sv.re.test(opts.category) : false))
   // Passes when it asks for at least one thing we do; the rest is judged by Claude
-  if (!hits.some(sv => on.has(sv.key))) {
+  // (a title alone may simply not say it: then only the title rules above count)
+  if (!opts.titleOnly && !hits.some(sv => on.has(sv.key))) {
     return { pass: false, reason: hits.length ? `не наш профіль: ${hits.map(h => h.label.toLowerCase()).join(', ')}` : 'не наш профіль' }
   }
   const budget = parseBudgetUsd(job.budget_text)

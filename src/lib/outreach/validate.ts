@@ -61,7 +61,7 @@ export function validateMessage(text: string, opts: {
   // a colleague links the studio's cases, so the letter says whose work it is
   if (opts.kind === 'bid' && !sender.lead && !/\bgudrix\b/i.test(body)) problems.push('немає згадки, що автор працює в Gudrix')
 
-  if (platform === 'behance' && t.length > 1000) problems.push(`${t.length} символів разом з посиланнями, а поле Behance вміщує 1000`)
+  if (platform === 'behance' && t.length > 1000) problems.push(`${t.length} символів разом з посиланнями, а на Behance межа 1000`)
   const n = words(body)
   const [min, max] = opts.kind === 'bid' ? [45, 160] : [25, 95]
   if (n > max) problems.push(`${n} слів, максимум ${max - 10}`)

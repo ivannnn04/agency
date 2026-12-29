@@ -51,10 +51,11 @@ const migrate = () => ready ||= (async () => {
   await chrome.storage.local.remove(OLD)
 })()
 
-async function log(line, level = 'info') {
-  const logs = (await get('logs')) || []
-  logs.unshift({ t: new Date().toISOString(), level, line: String(line).slice(0, 700) })
-  await set('logs', logs.slice(0, 40))
+async function log(p, line, level = 'info') {
+  // each site has its own journal: a busy one never pushes out the other's lines
+  const all = [{ t: new Date().toISOString(), level, p, line: String(line).slice(0, 700) }, ...((await get('logs')) || [])]
+  const n = {}
+  await set('logs', all.filter(l => (n[l.p || ''] = (n[l.p || ''] || 0) + 1) <= 40))
 }
 
 // ------------------------------------------------------------- server -----
@@ -73,7 +74,7 @@ async function api(p, path, body = {}) {
   const data = await res.json().catch(() => ({}))
   if (res.status === 401) {
     if (p) await patch(p, null)
-    await log(`${NAME[p] || ''}: сервер не впізнав ключ — підключи заново кодом з CRM`, 'error')
+    await log(p, `Сервер не впізнав ключ — підключи заново кодом з CRM`, 'error')
     throw new Error('unpaired')
   }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
@@ -130,7 +131,7 @@ async function noteLogin(p, tabId, helper) {
     const w = res?.result
     if (w && w.handle) {
       const prev = (await conn(p))?.who
-      if (prev?.handle && prev.handle.toLowerCase() !== w.handle.toLowerCase()) await log(`Увага: у ${NAME[p]} тепер увійдено як @${w.handle} (було @${prev.handle})`, 'error')
+      if (prev?.handle && prev.handle.toLowerCase() !== w.handle.toLowerCase()) await log(p, `Увага: у ${NAME[p]} тепер увійдено як @${w.handle} (було @${prev.handle})`, 'error')
       await patch(p, { who: { handle: w.handle, logged_in: w.logged_in, t: Date.now() } })
     }
   } catch { /* a page without the helper: nothing to report */ }
@@ -163,7 +164,7 @@ async function stopHere(p, s) {
   // the popup shows the reason and the button at once, not after the next heartbeat
   const cfg = (await conn(p))?.cfg
   await patch(p, { paused: true, ...(cfg ? { cfg: { ...cfg, account: { ...cfg.account, status: 'paused', pause_reason: `${s.kind}: ${s.message}` } } } : {}) })
-  await log(`⛔ ${NAME[p]}: ${s.message}`, 'error')
+  await log(p, `⛔ ${s.message}`, 'error')
   throw new Stop(s)
 }
 
@@ -179,7 +180,7 @@ async function scan(p, cfg) {
   await checkStop(p, tabId, sel)
   const r = await call(tabId, 'parseBoard', sel)
   await api(p, 'jobs', { jobs: r.jobs, credits: r.credits })
-  await log(`Дошка: ${r.cards} карток, кредитів ${r.credits ?? '—'}`)
+  await log(p, `Дошка: ${r.cards} карток, кредитів ${r.credits ?? '—'}`)
   if (r.cards === 0) {
     await onceADay('emptyboard', () => api(p, 'event', { kind: 'scan_empty', message: 'Дошка прочиталась порожньою — можливо, змінилась розмітка. Зніми розмітку сторінки.', urgent: true }))
   }
@@ -191,8 +192,22 @@ async function scanBehance(cfg) {
   await checkStop(p, tabId)
   const r = await call(tabId, 'beBoard')
   await noteLogin(p, tabId, 'beWho')
+  // about 20 jobs a page: read them all, the newest are not always on the first
+  let pages = 1
+  for (const seen = new Set(r.jobs.map(j => j.external_id)); pages < 5; pages++) {
+    await human(2000, 5000)
+    // no answer (not false) = the site loaded the next page as a new document
+    const [m] = await chrome.scripting.executeScript({ target: { tabId }, func: () => window.__gx.beNext() }).catch(() => [])
+    if (m?.result === false) break
+    await waitComplete(tabId)
+    const more = await call(tabId, 'beBoard')
+    const fresh = more.jobs.filter(j => !seen.has(j.external_id))
+    if (!fresh.length) break
+    fresh.forEach(j => { seen.add(j.external_id); r.jobs.push(j) })
+    r.cards += more.cards
+  }
   await api(p, 'jobs', { jobs: r.jobs, credits: null })
-  await log(`Behance: ${r.cards} вакансій, з них фриланс ${r.jobs.length}`)
+  await log(p, `Дошка: ${r.jobs.length} фриланс-вакансій, сторінок ${pages}`)
   if (r.cards === 0) {
     await onceADay('emptybehance', () => api(p, 'event', { kind: 'scan_empty', message: 'Список вакансій Behance прочитався порожнім. Відкрий його, натисни «Зняти розмітку цієї сторінки» і передай файл.', urgent: true }))
   }
@@ -218,7 +233,7 @@ async function doAction(plat, cfg, action) {
       await checkStop(plat, tabId, sel)
       const d = await call(tabId, 'parseDetail', sel)
       await report({ ok: true, data: d })
-      await log(`Сторінка джоби прочитана: ${d.client_name || 'ім\'я не знайдено'}`)
+      await log(plat, `Сторінка джоби прочитана: ${d.client_name || 'ім\'я не знайдено'}`)
       return
     }
 
@@ -240,7 +255,7 @@ async function doAction(plat, cfg, action) {
       if (r.already) {
         // Dribbble itself says we have already answered this brief
         await report({ ok: false, submitted: false, error: r.error, data: { already: true } })
-        await log('Вже подано на цей бриф — пропускаю')
+        await log(plat, 'Вже подано на цей бриф — пропускаю')
         return
       }
       if (r.status === 429 || r.status === 403) throw new Stop({ kind: r.status === 429 ? 'rate_limited' : 'http_403', message: r.error })
@@ -262,7 +277,7 @@ async function doAction(plat, cfg, action) {
       if (state === 'sent' || (sent.ok && state === 'missing')) {
         const credits = await call(tabId, 'readCredits', sel)
         await report({ ok: true, credits, data: { thread_url: /^https:\/\/dribbble\.com\/messages\//.test(thread || '') ? thread : null } })
-        await log(`✅ Бід надіслано («Intro message sent»), Cost Estimate $${r.min}–${r.max}`)
+        await log(plat, `✅ Бід надіслано («Intro message sent»), Cost Estimate $${r.min}–${r.max}`)
         return
       }
       if (!sent.ok) { submitted = false; throw new Error(`${sent.error} — на картці немає «Intro message sent», не надіслано`) }
@@ -275,7 +290,7 @@ async function doAction(plat, cfg, action) {
       // never twice: if this text is already in the conversation, it went
       if (await call(tabId, 'alreadySent', sel, p.message)) {
         await report({ ok: true })
-        await log('Фолоуап уже є в переписці — вдруге не надсилаю')
+        await log(plat, 'Фолоуап уже є в переписці — вдруге не надсилаю')
         return
       }
       const r = await call(tabId, 'sendReply', sel, p.message)
@@ -286,13 +301,13 @@ async function doAction(plat, cfg, action) {
         const s = await call(tabId, 'replyState', sel, p.message)
         if (s.sent) {
           await report({ ok: true })
-          await log('✅ Фолоуап надіслано')
+          await log(plat, '✅ Фолоуап надіслано')
           return
         }
         if (s.warning && i >= 2) {
           // a real warning on screen: Dribbble held the message back; nothing more is pressed
           await report({ ok: false, submitted: true, error: 'Dribbble показав попередження про контакти — повідомлення не підтверджено' })
-          await log('Фолоуап: Dribbble показав попередження про контакти', 'error')
+          await log(plat, 'Фолоуап: Dribbble показав попередження про контакти', 'error')
           return
         }
       }
@@ -306,7 +321,7 @@ async function doAction(plat, cfg, action) {
       return
     }
     await report({ ok: false, submitted, error: String(e.message || e) }).catch(() => {})
-    await log(`Дія ${action.kind}: ${e.message || e}`, 'error')
+    await log(plat, `Дія ${action.kind}: ${e.message || e}`, 'error')
   }
 }
 
@@ -334,16 +349,16 @@ async function behanceAction(cfg, action) {
     if (action.kind === 'detail') {
       const d = await call(tabId, 'beJob')
       await report({ ok: true, data: d })
-      await log(`Вакансію Behance прочитано: ${d.title || 'без назви'}`)
+      await log(plat, `Вакансію прочитано: ${d.title || 'без назви'}`)
       return
     }
     if (action.kind !== 'bid') { await report({ ok: false, submitted: false, error: `на Behance ще не вмію: ${action.kind}` }); return }
 
     await onScreen(tabId, async () => {
-      const r = await call(tabId, 'beFill', { id: p.external_id, message: p.message, scope: p.scope, price: p.cost_max })
+      const r = await call(tabId, 'beFill', { id: p.external_id, message: p.message })
       if (r.already) {
         await report({ ok: false, submitted: false, error: r.error, data: { already: true } })
-        await log('Behance: на цю вакансію вже подано — пропускаю')
+        await log(plat, 'На цю вакансію вже подано — пропускаю')
         return
       }
       if (!r.ok) throw need(r)
@@ -354,21 +369,30 @@ async function behanceAction(cfg, action) {
       const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: id => window.__gx.beSend(id), args: [String(p.external_id)] }).catch(() => [])
       const s = res?.result
       if (s?.notSent) { submitted = false; throw need(s) }
-      if (!s?.ok) {
+      let how = s?.ok ? s.how : null
+      if (!s) {
+        // the site moved on to another page: is the letter in the chat there?
+        await waitComplete(tabId)
+        await sleep(3000)
+        if (await call(tabId, 'beHas', p.message).catch(() => false)) how = 'лист видно в переписці'
+      }
+      if (!how) {
         await sleep(4000)
         await go(plat, p.url)
         await checkStop(plat, tabId)
         const st = await call(tabId, 'beApplied')
-        if (!st.applied) throw s ? need(s) : new Error('сторінка змінилась під час подачі, підтвердження не видно')
+        if (st.applied) how = 'вакансія позначена як подана'
+        else throw s ? need(s) : new Error('сторінка змінилась під час відправки, підтвердження не видно')
       }
-      await report({ ok: true, data: {} })
-      await log(`✅ Behance: пропозицію надіслано, $${r.price}`)
+      const url = (await chrome.tabs.get(tabId)).url || ''
+      await report({ ok: true, data: { how, outline: s?.outline, thread_url: /^https:\/\/www\.behance\.net\/inbox\/./.test(url) ? url : null } })
+      await log(plat, `✅ Лист надіслано: ${how}`)
     })
   } catch (e) {
     const data = outline ? { outline } : undefined
     if (e instanceof Stop) { await report({ ok: false, submitted, error: e.message, stop: e.stop, data }).catch(() => {}); return }
     await report({ ok: false, submitted, error: String(e.message || e), data }).catch(() => {})
-    await log(`Behance, ${action.kind}: ${e.message || e}`, 'error')
+    await log(plat, `${action.kind === 'bid' ? (submitted ? 'Відправку не підтверджено, перевір на Behance' : 'Лист не надіслано') : 'Сторінку не прочитано'}: ${e.message || e}`, 'error')
   }
 }
 
@@ -388,16 +412,16 @@ async function inbox(p, cfg) {
     const messages = await call(t, 'parseThread', sel)
     await api(p, 'thread', { thread_url: url, time: row?.time, messages })
   }
-  await log(`Вхідні: ${rows.length} розмов, відкрито ${open?.length || 0}`)
+  await log(p, `Вхідні: ${rows.length} розмов, відкрито ${open?.length || 0}`)
 }
 
 // --------------------------------------------------------- scheduler ------
 // One thing at a time. A manual run asked for while busy is remembered and
 // runs right after, instead of being dropped.
-async function locked(fn, force) {
+async function locked(fn, force, only) {
   const busy = (await chrome.storage.session.get('busy')).busy
   if (busy && Date.now() - busy < 6 * MIN) {
-    if (force) await chrome.storage.session.set({ pendingRun: force })
+    if (force) await chrome.storage.session.set({ pendingRun: { force, only } })
     return false
   }
   await chrome.storage.session.set({ busy: Date.now() })
@@ -405,13 +429,13 @@ async function locked(fn, force) {
   return true
 }
 
-async function runTick(force) {
+async function runTick(force, only = null) {
   await migrate()
   const ran = await locked(async () => {
     // both accounts of this person get their turn; whoever waited goes first
     const all = await conns()
     const last = await get('lastPlatform')
-    const list = PLATFORMS.filter(p => all[p]?.token).sort((a, b) => Number(a === last) - Number(b === last))
+    const list = PLATFORMS.filter(p => all[p]?.token && (!only || p === only)).sort((a, b) => Number(a === last) - Number(b === last))
     const started = Date.now()
     for (const p of list) {
       if (Date.now() - started > 100_000) break   // the other one: next minute
@@ -419,12 +443,12 @@ async function runTick(force) {
       await set('lastPlatform', p)
       await tickOne(p, force)
     }
-  }, force)
+  }, force, only)
   if (ran) {
     const { pendingRun } = await chrome.storage.session.get('pendingRun')
     if (pendingRun) {
       await chrome.storage.session.remove('pendingRun')
-      await runTick(pendingRun)
+      await runTick(pendingRun.force, pendingRun.only)
     }
   }
 }
@@ -440,7 +464,7 @@ async function tickOne(p, force) {
       await patch(p, { cfg, paused: cfg.account.status !== 'active', nextHeartbeat: t + 5 * MIN })
     }
     if (cfg.account.status !== 'active') {
-      if (typeof force === 'string') await log(`${NAME[p]} на паузі: ${cfg.account.pause_reason || ''}`, 'error')
+      if (typeof force === 'string') await log(p, `На паузі: ${cfg.account.pause_reason || ''}`, 'error')
       return
     }
     // 1) approved sends first — they are what the admin is waiting for
@@ -462,7 +486,7 @@ async function tickOne(p, force) {
       await inbox(p, cfg)
     }
   } catch (e) {
-    if (!(e instanceof Stop) && e.message !== 'unpaired') await log(`${NAME[p]}: ${e.message || e}`, 'error')
+    if (!(e instanceof Stop) && e.message !== 'unpaired') await log(p, `${e.message || e}`, 'error')
   }
 }
 
@@ -481,7 +505,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   if (!info.url || tabId !== (await get('workerTabId'))) return
   if (info.url === 'about:blank' || ALLOWED.test(info.url)) return
   await chrome.tabs.update(tabId, { url: 'about:blank' })
-  await log(`Робоча вкладка пішла на ${info.url} — повернув на порожню`, 'error')
+  await log(p, `Робоча вкладка пішла на ${info.url} — повернув на порожню`, 'error')
   const p = (await get('lastPlatform')) || 'dribbble'
   await api(p, 'event', { kind: 'offsite', message: `Робоча вкладка пішла на чужий сайт (${info.url.slice(0, 120)}) — зупинено`, urgent: true }).catch(() => {})
 })
@@ -489,7 +513,7 @@ chrome.tabs.onCreated.addListener(async tab => {
   const worker = await get('workerTabId')
   if (worker && tab.openerTabId === worker) {
     await chrome.tabs.remove(tab.id).catch(() => {})
-    await log('Закрив спливаюче вікно з робочої вкладки', 'error')
+    await log((await get('lastPlatform')) || 'dribbble', 'Закрив спливаюче вікно з робочої вкладки', 'error')
   }
 })
 chrome.tabs.onRemoved.addListener(async tabId => {
@@ -506,16 +530,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       // a new key starts clean and reads the board right away
       await patch(r.account.platform, null)
       await patch(r.account.platform, { token: r.token, account: r.account, nextScan: 0 })
-      await log(`Підключено: ${r.account.platform} · ${r.account.handle}`)
-      runTick(true)
+      await log(r.account.platform, `Підключено: ${r.account.handle}`)
+      runTick(true, r.account.platform)
       return { ok: true, account: r.account }
     }
     if (msg.type === 'resume' && PLATFORMS.includes(msg.platform)) {
       const r = await api(msg.platform, 'resume')
       if (!r.ok) return r
-      await log(`${NAME[msg.platform]}: паузу знято, перевіряю вхід`)
+      await log(msg.platform, 'Паузу знято, перевіряю вхід')
       await patch(msg.platform, { paused: false, nextHeartbeat: 0, nextScan: 0 })
-      runTick('scan')
+      runTick('scan', msg.platform)
       return { ok: true }
     }
     if (msg.type === 'unpair') {
@@ -523,7 +547,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return { ok: true }
     }
     if (msg.type === 'state') { await migrate(); return { ok: true } }
-    if (msg.type === 'run') { runTick(msg.what); return { ok: true } }
+    if (msg.type === 'run') { runTick(msg.what, PLATFORMS.includes(msg.platform) ? msg.platform : null); return { ok: true } }
     if (msg.type === 'snapshot') {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
       if (!tab || !ALLOWED.test(tab.url || '')) return { ok: false, error: 'Відкрий сторінку Dribbble / Behance у цій вкладці' }

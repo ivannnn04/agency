@@ -58,8 +58,8 @@ export interface Job {
   bid_text: string | null
   bid_attempts: number
   bid_problem: string | null
-  bid_meta?: { hook?: string; cases?: string[]; no_close_case?: boolean; scope?: string } | null
-  raw?: { category?: string | null; timeline?: string | null; posted?: string | null; client_handle?: string | null
+  bid_meta?: { hook?: string; cases?: string[]; no_close_case?: boolean } | null
+  raw?: { category?: string | null; timeline?: string | null; posted?: string | null; client_handle?: string | null; page?: boolean | null
     brief_id?: string | null } | null       // a copy of this brief for another account (fanout.ts)
   category?: string | null
   telegram_message_id: number | null
@@ -274,9 +274,19 @@ export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number |
     }
   }
 
+  // Extension 1.8 took the wrong title and judged Behance jobs by the title
+  // alone: those get read properly and judged once more
+  if (acc.platform === 'behance') {
+    for (const k of (known ?? []) as Job[]) {
+      const again = ['waiting', 'card'].includes(k.status) || (k.status === 'rejected' && /^(Claude:|не наш профіль|без бюджету)/.test(k.reject_reason ?? ''))
+      const j = again && k.raw?.page == null && unread(k) && k.account_id === acc.id && jobs.find(x => String(x.external_id) === k.external_id && !x.responded)
+      if (j) await setJob(k.id, { status: 'new', reject_reason: null, score: null, score_reason: null, bid_text: null, title: j.title?.slice(0, 300) ?? k.title, brief: j.brief?.slice(0, 12000) ?? k.brief, raw: { ...(k.raw ?? {}), page: false } })
+    }
+  }
+
   const rows = jobs
     .filter(j => !j.responded && j.external_id && (j.brief || j.title))
-    .slice(0, 60)
+    .slice(0, 100)
     .map(j => ({
       platform: acc.platform,
       external_id: String(j.external_id).slice(0, 120),
@@ -287,7 +297,8 @@ export async function ingestJobs(acc: Account, jobs: ExtJob[], credits: number |
       budget_usd: parseBudgetUsd(j.budget_text),
       client_name: j.client_name?.slice(0, 120) ?? null,
       account_id: acc.id,
-      raw: j.raw ?? null,
+      // page: has the job's own page been read (Behance shows no text in the list)
+      raw: acc.platform === 'behance' ? { ...((j.raw as object | null) ?? {}), page: false } : j.raw ?? null,
     }))
   // Every account writes its own letter: a brief that another account brought
   // in and that passed the checks gets a row for this account too
@@ -427,6 +438,21 @@ export async function processPending(timeBudgetMs = 200_000) {
 
 const NO_NAME = 'впиши в CRM → Акаунти «Ім\'я в бідах» латинкою, а нік так, як в адресі профілю'
 
+const unread = (job: Job) => job.platform === 'behance' && !job.raw?.brief_id && !job.raw?.page
+
+// Asks the extension to open the job page. False when there is nothing to
+// wait for: the page has been read, or two tries brought nothing
+async function readPage(job: Job, acc: Account | null) {
+  if (!unread(job) || !acc || !platformUrl(job.platform, job.url)) return false
+  const { data: tried } = await supabaseAdmin.from('outreach_actions').select('id').eq('job_id', job.id).eq('kind', 'detail').limit(2)
+  if ((tried?.length ?? 0) >= 2) return false
+  await supabaseAdmin.from('outreach_actions').insert({
+    account_id: acc.id, kind: 'detail', job_id: job.id, payload: { url: job.url }, approved_via: 'auto',
+  })
+  await setJob(job.id, { status: 'detail' })
+  return true
+}
+
 async function processJob(job: Job, opts: { rewrite?: string } = {}) {
   const s = await getSettings()
   let acc = await getAccount(job.account_id)
@@ -435,11 +461,14 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
 
   if (!opts.rewrite && !copy) {
     // 1. rules
-    const rule = ruleFilter(job, { stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd, services: s.services, bidAll: s.bid_all, category: job.raw?.category })
+    const rule = ruleFilter(job, { titleOnly: unread(job), stopTopics: s.stop_topics, budgetFloor: s.budget_floor_usd, services: s.services, bidAll: s.bid_all, category: job.raw?.category })
     if (!rule.pass) {
       await setJob(job.id, { status: rule.scam ? 'scam' : 'rejected', reject_reason: rule.reason ?? null })
       return
     }
+    // The Behance list shows a title and a budget, no text: the page is read
+    // before anybody judges the job
+    if (await readPage(job, acc)) return
     // 2. scam memory: like a job the admin marked as scam
     const { data: scams } = await supabaseAdmin
       .from('outreach_jobs').select('id, title, brief, external_id').eq('status', 'scam').neq('id', job.id)
@@ -474,10 +503,8 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
 
   // 4. the client's first name (optional: the letter can open without it).
   //    If the board card had none, the extension reads the job page once.
-  //    Behance cuts the text in its list, so there the page is always read,
-  //    and the brief is judged again by its full text.
   const firstName = firstNameOf(job.client_name)
-  if (!firstName || job.platform === 'behance') {
+  if (!firstName && job.platform !== 'behance') {
     const { data: tried } = await supabaseAdmin.from('outreach_actions').select('id').eq('job_id', job.id).eq('kind', 'detail').limit(1)
     // Dribbble briefs carry no client name anywhere: nothing to read on the page
     if (acc && !copy && job.platform !== 'dribbble' && platformUrl(job.platform, job.url) && !tried?.length) {
@@ -557,7 +584,7 @@ async function processJob(job: Job, opts: { rewrite?: string } = {}) {
   }
   if (draft.hook_type) await setMarker(hookKey, draft.hook_type)
   const bid = draft.bid
-  const meta = { hook: draft.hook_type, cases: check.caseCodes.length ? check.caseCodes : draft.case_codes, no_close_case: draft.no_close_case, ...(draft.scope ? { scope: draft.scope } : {}) }
+  const meta = { hook: draft.hook_type, cases: check.caseCodes.length ? check.caseCodes : draft.case_codes, no_close_case: draft.no_close_case }
   await supabaseAdmin.from('outreach_jobs').update({ bid_meta: meta }).eq('id', job.id)
 
   // 8. send by itself, or a card
@@ -663,14 +690,6 @@ async function repeatClient(job: Job, s: OutreachSettings, acc: Account) {
   return (data?.length ?? 0) > 0
 }
 
-// Behance's form also asks for a "Description": what the work is, in a few
-// plain words. Only our own summary goes there, never the client's text.
-function scopeOf(job: Job) {
-  const s = (job.bid_meta?.scope ?? '').trim()
-  const ok = s.length >= 20 && s.length <= 900 && !/https?:|www\.|@|[$€£]\s?\d|\+?\d[\d\s().-]{8,}\d/.test(s)
-  return ok ? s : `Design work for the project "${(job.title ?? 'your brief').replace(/https?:\S+|[^\p{L}\p{N} ,.&'-]/gu, '').slice(0, 120)}": structure of the main screens, visual design and handoff.`
-}
-
 async function queueBid(job: Job, acc: Account, via: 'auto' | 'telegram' | 'crm' | 'test') {
   const s = await getSettings()
   const range = costRange(job.budget_usd, s.no_budget_cost, job.budget_text)
@@ -679,7 +698,7 @@ async function queueBid(job: Job, acc: Account, via: 'auto' | 'telegram' | 'crm'
     .eq('job_id', job.id).eq('kind', 'bid').in('status', ['pending', 'draft'])
   await supabaseAdmin.from('outreach_actions').insert({
     account_id: acc.id, kind: 'bid', job_id: job.id, approved_via: via,
-    payload: { url: job.url, external_id: platformId(job.external_id), message: job.bid_text, cost_min: range.min, cost_max: range.max, ...(job.platform === 'behance' ? { scope: scopeOf(job) } : {}) },
+    payload: { url: job.url, external_id: platformId(job.external_id), message: job.bid_text, cost_min: range.min, cost_max: range.max },
   })
   await logEvent('queued', `Бід у черзі на відправку (${via})`, { account: acc.id, job: job.id })
 }
@@ -804,8 +823,8 @@ export async function sweepStale() {
 // Sends need the extension that knows Dribbble's "Respond to Brief" flow
 export const MIN_SEND_VERSION = '1.5.0'
 export const MIN_FOLLOWUP_VERSION = '1.6.0'
-// ... and Behance's "Apply on Behance" form
-export const MIN_BEHANCE_VERSION = '1.8.0'
+// ... and Behance: Apply → «Ask a question» → «Send Message»
+export const MIN_BEHANCE_VERSION = '1.9.0'
 const minSend = (platform: string) => platform === 'behance' ? MIN_BEHANCE_VERSION : MIN_SEND_VERSION
 const older = (v: string | undefined | null, min: string) => {
   const a = String(v ?? '0').split('.').map(Number), b = min.split('.').map(Number)
@@ -925,7 +944,7 @@ export async function recordResult(acc: Account, r: {
       }
       if (patch.brief) { patch.score = null; patch.score_reason = null }   // judged by the cut text so far
       const job = await getJob(a.job_id)
-      if (d.client_handle) patch.raw = { ...(job?.raw ?? {}), client_handle: String(d.client_handle).slice(0, 80) }
+      patch.raw = { ...(job?.raw ?? {}), page: true, ...(d.client_handle ? { client_handle: String(d.client_handle).slice(0, 80) } : {}) }
     }
     await setJob(a.job_id, patch)
     return { ok: true }
@@ -954,14 +973,14 @@ export async function recordResult(acc: Account, r: {
     }).select('id').single()
     await setJob(job.id, { status: 'sent', proposal_id: prop?.id ?? null })
     if (isTest && !acc.test_passed) await supabaseAdmin.from('outreach_bot_accounts').update({ test_passed: true }).eq('id', acc.id)
-    await logEvent('sent', `Бід надіслано (${a.approved_via})`, { account: acc.id, job: job.id })
+    await logEvent('sent', `Бід надіслано (${a.approved_via})${r.data?.how ? `: ${String(r.data.how).slice(0, 120)}` : ''}`, { account: acc.id, job: job.id }, r.data?.outline ? { outline: String(r.data.outline).slice(0, 1800) } : undefined)
     const firstCase = /https?:\/\/\S+/.exec(job.bid_text ?? '')?.[0]
     // ten accounts on one brief are not ten messages: the first send is
     // reported, the rest are in the digest and in the CRM
     if (a.approved_via === 'auto' && s.every_account && (await family(job)).some(j => j.id !== job.id && j.status === 'sent')) return { ok: true }
     await notify(
       `${a.approved_via === 'auto' ? '🤖 Надіслано автоматично' : '📨 Надіслано'}${isTest ? ' (тестова відправка — пройдена ✅)' : ''} — ${accLabel(acc)}\n` +
-      `${jobHead(job)}\nПерший кейс: ${esc(firstCase ?? '—')}${acc.platform === 'behance' ? `\nЦіна в пропозиції: $${(a.payload as { cost_max?: number }).cost_max ?? '—'}` : `\nКредитів лишилось: ${r.credits ?? acc.credits ?? '—'}`}`,
+      `${jobHead(job)}\nПерший кейс: ${esc(firstCase ?? '—')}${acc.platform === 'behance' ? `\nНадіслано через «Ask a question»${r.data?.how ? `: ${esc(String(r.data.how).slice(0, 120))}` : ''}` : `\nКредитів лишилось: ${r.credits ?? acc.credits ?? '—'}`}`,
     )
     return { ok: true }
   }
@@ -990,6 +1009,7 @@ export async function planFollowups(timeBudgetMs = 60_000) {
     .select('id, account_id, job_id, client_name, cover_letter, followup_stage, last_our_message_at, thread_url, job_title, status, approved_via')
     .not('account_id', 'is', null).eq('status', 'sent').lt('followup_stage', Math.max(1, s.followup_days.length))
     .lte('next_followup_at', now()).not('thread_url', 'is', null)
+    .neq('source', 'behance')   // the extension does not write into Behance chats yet
     .order('next_followup_at', { ascending: true }).limit(20)
   const perAccount = new Set<string>()
   for (const p of due ?? []) {

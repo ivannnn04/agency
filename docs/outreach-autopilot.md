@@ -105,7 +105,8 @@ NOT verified:
 - Live Dribbble markup. The selectors come from Kyrylo's November notes; send snapshots of
   the board, the open proposal form, /messages and one thread (extension → «Зняти розмітку»)
   to check them.
-- Behance: list, job page and sending work from extension 1.8.0 (`extension/behance.js`, by labels, not classes);
+- Behance: list, job page and sending work from extension 1.9.0 (`extension/behance.js`): all pages of the list,
+  the job page before scoring, the letter through Apply → «Ask a question» → «Send Message»;
   the inbox is not read yet, so no replies or follow-ups there until a snapshot of it exists.
 - Real Telegram and real Claude calls (shapes follow the docs and the existing code).
 

@@ -351,7 +351,7 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
                 }}>Підтвердити новий вхід</button>
               )}
               {a.paired && !a.ext_version?.match(/^1\.(7|8|9)|^[2-9]\./) && a.platform !== 'behance' && <span className="text-amber-600">онови розширення до 1.7.0, щоб бачити вхід</span>}
-              {a.paired && a.platform === 'behance' && !a.ext_version?.match(/^1\.(8|9)|^[2-9]\./) && <span className="text-amber-600">онови розширення до 1.8.0: старіше не вміє Behance</span>}
+              {a.paired && a.platform === 'behance' && !a.ext_version?.match(/^1\.(9|[1-9]\d)|^[2-9]\./) && <span className="text-amber-600">онови розширення до 1.9.0: старіше не вміє Behance</span>}
             </div>
             <div className="mt-2">
               <p className="text-[11px] text-gray-400 mb-1">Що подає {specs.length === 0 && <span>— усе</span>}</p>

@@ -1,9 +1,13 @@
 // Behance helpers, injected after page.js (extension's isolated world).
 //
-// Behance's class names are generated and change, so nothing here relies on
-// them: jobs are found by their links (/joblist/…/<id>/…), the form by its
-// labels, field types and the text of its buttons. Same rule as in page.js:
-// only read the page and use the controls Behance itself drew.
+// Read from a real snapshot of the site (Dec 2026). Class names there end in
+// generated letters, so the code leans on links (/joblist/…/<id>/…), roles and
+// the text of the buttons; a class prefix is used only where nothing else tells
+// the job pane from the list beside it. Same rule as in page.js: only read the
+// page and use the controls Behance itself drew.
+//
+// A letter goes out as the site shows it to a person: «Apply on Behance» →
+// «Ask a question» → «Your Message» → «Send Message».
 (() => {
   if (!window.__gx || window.__gx.beBoard) return
   const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -16,12 +20,9 @@
     apply: /^(apply( on behance| now)?|(подати|надіслати) заявку( на behance)?|подати(ся)?( на behance)?|відгукнутися( на behance)?|(подать|отправить) заявку( на behance)?|откликнуться( на behance)?)$/i,
     // with a date or a full phrase: a lone "Applied" is a tab of the site
     applied: /(^|\n)\s*(applied on\b.+|you('ve| have)? applied\b.*|(заявку )?подано \d.*|ви подали заявку.*|заявка (подана|отправлена).*|вы подали заявку.*)/i,
-    tab: /^(send a proposal|надіслати пропозицію|отправить предложение)$/i,
-    send: /^(send proposal|submit proposal|надіслати пропозицію|відправити пропозицію|отправить предложение)$/i,
-    sent: /(proposal (was |has been )?sent|пропозицію( про роботу)? (надіслано|відправлено)|предложение( о работе)? отправлено)/i,
-    message: /message|повідомлен|сообщени/i,
-    description: /description|опис/i,
-    price: /price|amount|budget|ціна|вартість|цена|стоимость|бюджет/i,
+    ask: /^(ask a question|send a message|задать вопрос|поставити (за)?питання)$/i,
+    send: /^(send message|отправить сообщение|надіслати повідомлення)$/i,
+    sent: /((message|question) (was |has been )?(successfully )?sent|сообщение отправлено|повідомлення надіслано)/i,
     login: /^(log ?in|sign ?in|sign ?up|увійти|зареєструватися|войти|зарегистрироваться)$/i,
   }
   const HINT = 'Якщо інтерфейс Behance не англійською, перемкни його на English'
@@ -35,7 +36,7 @@
     .filter(visible)
   const name = el => one(txt(el) || el.value || el.getAttribute('aria-label'))
   const button = (root, rx) => controls(root).find(el => rx.test(name(el))) || null
-  const off = el => el.disabled || el.getAttribute('aria-disabled') === 'true'
+  const off = el => el.disabled || el.getAttribute('aria-disabled') === 'true' || /(^|[\s-])disabled(-|\s|$)/i.test(el.className)
 
   async function until(fn, ms) {
     const end = Date.now() + ms
@@ -58,7 +59,7 @@
     return el
   }
   // US$1,000-2,500 · $500 · €1k–2k
-  const budgetIn = t => one(/(?:US)?[$€£]\s?\d[\d,.]*k?\+?(?:\s*[-–—]\s*(?:US)?[$€£]?\s?\d[\d,.]*k?\+?)?/i.exec(t)?.[0]) || null
+  const budgetIn = t => one(/(?:US)?[$€£]\s{0,3}\d[\d,.]*k?\+?(?:\s*[-–—]\s*(?:US)?[$€£]?\s?\d[\d,.]*k?\+?)?/i.exec(t)?.[0]) || null
 
   // Somebody's profile inside a block: the client
   const NOT_USER = /^(joblist|search|galleries|gallery|hire|pro|assets|inbox|about|blog|onboarding|misc|careers|dev|live|for_you|notifications|account|collection|adobe|terms|privacy)$/i
@@ -132,7 +133,7 @@
         title: (one(txt(head)) || label || '').slice(0, 300) || null,
         brief: text.split('\n').map(s => s.trim()).filter(s => s && !L.apply.test(s)).join('\n').slice(0, 12000),
         budget_text: budgetIn(text),
-        client_name: client?.name || null,
+        client_name: client?.name || one(txt(card.querySelector('[class*="companyName"]'))).slice(0, 80) || null,
         responded: L.applied.test(text),
         raw: { client_handle: client?.handle || null },
       })
@@ -140,9 +141,22 @@
     return { jobs, cards: seen.size, credits: null }
   }
 
+  const nextButton = () => document.querySelector('button[aria-label*="next page" i]') ||
+    [...document.querySelectorAll('[class*="PaginationButtons-root"] button')].pop() || null
+  // The next page of the list. false = that was the last one
+  async function beNext() {
+    const ids = () => jobLinks(document).map(a => jobId(a.getAttribute('href'))).join()
+    const btn = nextButton(), before = ids()
+    if (!btn || off(btn)) return false
+    btn.click()
+    return !!(await until(() => { const now = ids(); return now && now !== before }, 10000))
+  }
+
   // ---- the job page ------------------------------------------------------
-  // The job may open as a page or as a dialog over the list
+  // The job itself. The list of other jobs is drawn on the same page beside it
   function jobRoot() {
+    const pane = [...document.querySelectorAll('[class^="JobDetails-root"], [class*=" JobDetails-root"]')].find(visible)
+    if (pane) return pane
     const dialog = [...document.querySelectorAll('[role="dialog"], dialog[open]')].filter(visible).find(d => txt(d).length > 300)
     return dialog || document.querySelector('main') || document.body
   }
@@ -176,7 +190,7 @@
     const root = jobRoot()
     const text = ownText(root, [...root.querySelectorAll('nav, footer, button, [role="button"]')])
     const brief = text.split('\n').map(s => s.trim()).filter(Boolean).join('\n')
-    const head = root.querySelector('h1') || root.querySelector('h2, [role="heading"]')
+    const head = root.querySelector('[class*="JobDetails-jobTitle"]') || root.querySelector('h1') || root.querySelector('h2, [role="heading"]')
     const client = clientIn(root, others(root))
     const applied = isApplied(root)
     return {
@@ -213,85 +227,91 @@
     }
     el.blur()
   }
-  function form() {
-    const boxes = [...document.querySelectorAll('[role="dialog"], dialog[open], form')].filter(visible)
-    return boxes.filter(d => [...d.querySelectorAll(FIELD)].some(visible)).sort((a, b) => txt(a).length - txt(b).length).pop() || null
+  // «Ask a question»: a tab, a button, or just a piece of text with a handler
+  function askTab() {
+    const hit = button(document, L.ask)
+    if (hit) return hit
+    return [...document.querySelectorAll('main *, [role="dialog"] *')].filter(el => visible(el) && !el.children.length && L.ask.test(one(txt(el))))[0] || null
   }
-  function pickFields(root) {
-    const areas = [...root.querySelectorAll(FIELD)].filter(visible).filter((el, _, all) => !all.some(o => o !== el && o.contains(el)))
-    const by = rx => areas.find(el => rx.test(label(el).own)) || areas.find(el => rx.test(label(el).near))
-    let message = by(L.message), description = by(L.description)
-    if (areas.length === 2 && (!message || !description || message === description)) [description, message] = areas   // the order on Behance
-    if (areas.length === 1) { message = areas[0]; description = null }
-    const inputs = [...root.querySelectorAll('input')].filter(el => visible(el) && /^(text|number|tel|)$/.test(el.getAttribute('type') || ''))
-    const price = inputs.find(el => L.price.test(label(el).own)) || inputs.find(el => L.price.test(label(el).near)) || (inputs.length === 1 ? inputs[0] : null)
-    return { areas, message, description, price }
+  // The message field and the «Send Message» button that belongs to it. Without
+  // the tab beside it this is some other field: the chat window, for one
+  function question() {
+    if (!askTab()) return null
+    for (const field of [...document.querySelectorAll(FIELD)].filter(visible)) {
+      for (let up = field.parentElement, i = 0; up && up !== document.body && i < 8; up = up.parentElement, i++) {
+        const send = controls(up).find(el => L.send.test(name(el)))
+        if (send) return { field, send }
+      }
+    }
+    return null
   }
-  // What the form looked like, for the log when a step fails. No typed text.
+  const alerts = () => one([...document.querySelectorAll('[role="alert"], [aria-live="assertive"]')].filter(visible).map(txt).filter(Boolean).join(' ')).slice(0, 200)
+  // What was on the page, for the log. No typed text.
   function outline() {
-    const root = form() || jobRoot()
+    const root = document.querySelector('main') || document.body
+    const cards = others(root)
     const fields = [...root.querySelectorAll('textarea, input, select, [contenteditable="true"]')].filter(visible).slice(0, 15)
       .map(el => `${el.tagName.toLowerCase()}[${el.getAttribute('type') || ''}] «${one(`${label(el).own} | ${label(el).near}`).slice(0, 90)}»`)
-    const buttons = controls(root).map(el => `${name(el).slice(0, 40)}${off(el) ? ' (неактивна)' : ''}`).filter(Boolean)
-    return `Поля: ${fields.join('; ') || 'немає'}. Кнопки: ${[...new Set(buttons)].slice(0, 25).join(' | ')}`.slice(0, 1800)
+    const buttons = controls(root).filter(el => !cards.some(c => c.contains(el))).map(el => `${name(el).slice(0, 40)}${off(el) ? ' (неактивна)' : ''}`).filter(Boolean)
+    const heads = [...root.querySelectorAll('h1, h2, h3, [role="heading"]')].filter(el => visible(el) && !cards.some(c => c.contains(el))).map(el => one(txt(el)).slice(0, 80)).filter(Boolean)
+    return `Заголовки: ${[...new Set(heads)].slice(0, 6).join(' | ') || 'немає'}. Поля: ${fields.join('; ') || 'немає'}. Кнопки: ${[...new Set(buttons)].slice(0, 25).join(' | ')}${alerts() ? `. Повідомлення: ${alerts()}` : ''}`.slice(0, 1800)
   }
   const fail = (error, more = {}) => ({ ok: false, error, outline: outline(), ...more })
 
-  // Step 1: open the form and fill it. Nothing is sent, safe to repeat.
+  // Step 1: open the form and write the letter. Nothing is sent, safe to repeat.
   async function beFill(p) {
     window.__gxBe = null
-    if (String(p.message || '').length > 1000) return fail('лист довший за 1000 символів, поле Behance його обріже')
+    const message = String(p.message || '')
+    if (!message.trim()) return fail('лист порожній')
     await until(loaded, 15000)
     const root = jobRoot()
     if (jobId(location.href) !== String(p.id)) return fail('відкрилась не та вакансія')
     if (isApplied(root)) return { ok: false, already: true, error: 'на цю вакансію вже подано' }
     const open = ownApply(root)
-    if (!open) return fail(`на сторінці немає кнопки «Apply on Behance»: вакансію закрито або подача поза Behance. ${HINT}`, { closed: true })
+    if (!open) return fail(`на сторінці немає кнопки «Apply on Behance»: вакансію закрито, вона лише для Pro або подача поза Behance. ${HINT}`)
     open.click()
-    await until(() => form() || button(document, L.tab), 15000)
-    if (!form()) { button(document, L.tab)?.click(); await until(form, 8000) }
-    await sleep(900)
-    const box = form()
-    if (!box) return fail('форма подачі не відкрилась')
-    const f = pickFields(box)
-    if (!f.message) return fail(`у формі немає поля повідомлення. ${HINT}`)
-    if (!f.price) return fail(`у формі немає поля ціни. ${HINT}`)
-    if (f.areas.length > 1 && !f.description) return fail('не зрозуміло, де опис, а де повідомлення клієнту')
-
-    if (f.description) { put(f.description, p.scope); await sleep(700 + Math.random() * 900) }
-    put(f.message, p.message)
-    await sleep(700 + Math.random() * 900)
-    const digits = v => Number(String(v).replace(/[.,]00$/, '').replace(/[^\d]/g, ''))
-    put(f.price, String(p.price))
-    await sleep(600)
-    const share = button(box, /^30\s*%$/)
-    if (share && !off(share)) { share.click(); await sleep(500) }
-
+    const tab = await until(askTab, 15000)
+    if (!tab) return fail(`форма відкрилась без вкладки «Ask a question». ${HINT}`)
+    await sleep(700 + Math.random() * 600)
+    if (!question()) { (askTab() || tab).click(); await until(question, 8000) }
+    await sleep(500)
+    const q = question()
+    if (!q) return fail(`на вкладці «Ask a question» немає поля «Your Message» або кнопки «Send Message». ${HINT}`)
+    if (q.field.maxLength > 0 && message.length > q.field.maxLength) return fail(`лист має ${message.length} символів, а поле вміщує ${q.field.maxLength}`)
+    put(q.field, message)
+    await sleep(800 + Math.random() * 900)
     // read back what the form really holds after it redrew itself
-    const now = pickFields(form() || box)
-    const same = (el, want) => !!el && one(read(el)) === one(want)
-    if (!same(now.message, p.message)) return fail('текст листа не став у поле')
-    if (f.description && !same(now.description, p.scope)) return fail('опис не став у поле')
-    if (!now.price || digits(read(now.price)) !== Number(p.price)) return fail(`у полі ціни «${now.price ? read(now.price) : ''}» замість ${p.price}`)
-    const send = [...controls(form())].filter(el => L.send.test(name(el)) && el.getAttribute('role') !== 'tab').pop()
-    if (!send) return fail(`у формі немає кнопки «Send Proposal». ${HINT}`)
-    if (off(send)) return fail('кнопка «Send Proposal» неактивна: форма чекає ще чогось')
-    window.__gxBe = { id: String(p.id), send, message: p.message, done: false }
-    return { ok: true, price: Number(p.price) }
+    const now = await until(() => { const x = question(); return x && !off(x.send) ? x : null }, 4000) || question()
+    if (!now || one(read(now.field)) !== one(message)) return fail('текст листа не став у поле')
+    if (off(now.send)) return fail('кнопка «Send Message» неактивна: форма чекає ще чогось')
+    window.__gxBe = { id: String(p.id), ...now, message, done: false }
+    return { ok: true }
+  }
+
+  // The letter itself is on the page, outside of any field: it is in the chat
+  function beHas(message) {
+    const want = one(message).slice(0, 80)
+    return want.length > 20 && one(document.body.innerText).includes(want)
   }
 
   // Step 2: press the button, once
   async function beSend(id) {
     const it = window.__gxBe
     if (!it || it.id !== String(id) || it.done || !it.send.isConnected || off(it.send)) return fail('форма не готова до відправки', { notSent: true })
-    const f = pickFields(form() || document.body)
-    if (!f.message || one(read(f.message)) !== one(it.message)) return fail('текст у формі змінився', { notSent: true })
+    if (one(read(it.field)) !== one(it.message)) return fail('текст у формі змінився', { notSent: true })
+    const said = L.sent.test(document.body.innerText || '')
     it.done = true
     it.send.click()
-    const seen = await until(() => L.sent.test(document.body.innerText || ''), 25000)
-    if (seen) return { ok: true }
-    const alert = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"]')].filter(visible).map(txt).filter(Boolean).join(' ')
-    return fail(`Behance не підтвердив подачу${alert ? `: ${one(alert).slice(0, 200)}` : ''}`)
+    const how = () => {
+      if (!said && L.sent.test(document.body.innerText || '')) return 'Behance написав, що повідомлення надіслано'
+      if (beHas(it.message)) return 'лист видно в переписці'
+      // the site empties or closes the form only after it has taken the message
+      if (!alerts() && (!it.field.isConnected || !visible(it.field) || !read(it.field).trim())) return 'форма прийняла лист і очистилась'
+      return null
+    }
+    let seen = await until(how, 25000)
+    if (seen) { await sleep(1500); seen = how() || (alerts() ? null : seen) }
+    return seen ? { ok: true, how: seen, outline: outline() } : fail(`Behance не підтвердив відправку${alerts() ? `: ${alerts()}` : ''}`)
   }
 
   // The truth on a freshly loaded page
@@ -301,5 +321,5 @@
     return { applied: isApplied(root), open: !!ownApply(root) }
   }
 
-  Object.assign(window.__gx, { beStop, beWho, beBoard, beJob, beFill, beSend, beApplied })
+  Object.assign(window.__gx, { beStop, beWho, beBoard, beNext, beJob, beFill, beSend, beHas, beApplied })
 })()

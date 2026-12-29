@@ -11,7 +11,9 @@ function accountCard(p, c) {
   const acc = c.cfg?.account || c.account || {}
   const paused = c.paused || acc.status === 'paused'
   const why = paused && acc.pause_reason
-    ? `<div style="color:#c0392b;font-size:12px;margin-top:4px">${escapeHtml(acc.pause_reason)}<br>${/wrong_account|same_login/.test(acc.pause_reason) ? 'Перевір, у який акаунт увійдено в цьому профілі Chrome, потім CRM → Акаунти → «Підтвердити новий вхід».' : 'Пройди перевірку або увійди руками, потім /resume у Telegram.'}</div>` : ''
+    ? `<div style="color:#c0392b;font-size:12px;margin-top:4px">${escapeHtml(acc.pause_reason)}<br>${/wrong_account|same_login/.test(acc.pause_reason) ? 'Перевір, у який акаунт увійдено в цьому профілі Chrome, потім CRM → Акаунти → «Підтвердити новий вхід».' : /^(logged_out|human_verification|http_405)/.test(acc.pause_reason)
+        ? `Увійди або пройди перевірку в цьому Chrome і натисни кнопку.</div><button data-resume="${p}" style="width:100%;margin-top:8px">Я увійшов, продовжити</button><div style="display:none">`
+        : 'Паузу знімають у CRM → Аутріч → Автопілот → Акаунти.'}</div>` : ''
   return `<div class="status">
     <div><span class="dot" style="background:${paused ? '#e67e22' : '#27ae60'}"></span><b>${NAME[p]} · ${escapeHtml(acc.handle || '')}</b> ${paused ? 'на паузі' : 'працює'}
       <a href="#" data-unpair="${p}" style="float:right;color:#888;font-size:11px">відключити</a></div>${why}
@@ -32,6 +34,13 @@ async function render() {
 }
 
 $('accounts').onclick = async e => {
+  const back = e.target.dataset?.resume
+  if (back) {
+    e.target.disabled = true
+    const r = await send({ type: 'resume', platform: back })
+    if (!r?.ok) alert(r?.error || 'Не вдалося')
+    return render()
+  }
   const p = e.target.dataset?.unpair
   if (!p) return
   e.preventDefault()

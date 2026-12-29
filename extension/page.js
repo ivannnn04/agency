@@ -73,7 +73,8 @@
     if (/^\s*405\b|405 not allowed/i.test(title + ' ' + text.slice(0, 300))) {
       return { kind: 'http_405', message: 'Майданчик відповів 405' }
     }
-    if (sel.logged_out && document.querySelector(sel.logged_out) && !document.querySelector('[data-user-id], .nav-v2-avatar, img.avatar, [class*="avatar"]')) {
+    // the site's own flag comes first: the avatar may be drawn later or differently
+    if (sel.logged_out && !document.body?.classList.contains('logged-in') && whoami()?.logged_in !== true && document.querySelector(sel.logged_out) && !document.querySelector('[data-user-id], .nav-v2-avatar, img.avatar, [class*="avatar"]')) {
       return { kind: 'logged_out', message: 'Вихід з акаунта — треба увійти руками' }
     }
     return null

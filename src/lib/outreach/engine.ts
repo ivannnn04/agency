@@ -110,6 +110,8 @@ export async function pairAccount(code: string, extVersion?: string) {
   await supabaseAdmin.from('outreach_bot_accounts').update({
     token_hash: hashToken(token), pair_code: null, pair_code_expires: null,
     last_seen_at: now(), ext_version: extVersion ?? null,
+    // someone is sitting at this Chrome right now: the next page read checks the login again
+    ...(personPause(acc as Account) ? { status: 'active', pause_reason: null, paused_until: null } : {}),
   }).eq('id', acc.id)
   await setMarker(`paired_${acc.id}`, now())
   await logEvent('paired', 'Розширення підключено', { account: acc.id })
@@ -131,10 +133,24 @@ export async function pauseAccount(acc: Account, kind: string, message: string, 
     `⛔️ <b>Стоп-подія</b> — ${accLabel(acc)}\n${esc(kind)}: ${esc(message)}\n\n` +
     (until
       ? `Акаунт на паузі до ${new Date(until).toLocaleString('uk-UA', { timeZone: 'Europe/Kyiv' })}, потім продовжить сам.`
-      : hint ?? 'Акаунт на паузі. Пройди перевірку / увійди руками в цьому Chrome, потім надішли /resume.') +
+      : hint ?? 'Акаунт на паузі. Пройди перевірку / увійди руками в цьому Chrome, потім натисни «Продовжити» в розширенні або надішли /resume.') +
     '\nІнші акаунти працюють далі.',
     { urgent: true },
   )
+}
+
+// A pause that only a person at that Chrome can end: signing in or passing a
+// check. Rate limits, a wrong login and a manual pause are not among them.
+const personPause = (acc: Account) =>
+  acc.status === 'paused' && /^(logged_out|human_verification|http_405)\b/.test(acc.pause_reason ?? '')
+
+// The «Я увійшов, продовжити» button in the extension
+export async function resumeByPerson(acc: Account) {
+  if (acc.status === 'active') return { ok: true }
+  if (!personPause(acc)) return { ok: false, error: 'Цю паузу знімають у CRM → Аутріч → Автопілот → Акаунти' }
+  await supabaseAdmin.from('outreach_bot_accounts').update({ status: 'active', pause_reason: null, paused_until: null }).eq('id', acc.id)
+  await logEvent('resumed', 'Паузу знято з розширення', { account: acc.id })
+  return { ok: true }
 }
 
 async function resumeIfDue(acc: Account): Promise<Account> {

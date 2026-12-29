@@ -160,7 +160,9 @@ async function checkStop(p, tabId, sel) {
 }
 async function stopHere(p, s) {
   await api(p, 'stop', s).catch(() => {})
-  await patch(p, { paused: true })
+  // the popup shows the reason and the button at once, not after the next heartbeat
+  const cfg = (await conn(p))?.cfg
+  await patch(p, { paused: true, ...(cfg ? { cfg: { ...cfg, account: { ...cfg.account, status: 'paused', pause_reason: `${s.kind}: ${s.message}` } } } : {}) })
   await log(`⛔ ${NAME[p]}: ${s.message}`, 'error')
   throw new Stop(s)
 }
@@ -437,7 +439,10 @@ async function tickOne(p, force) {
       cfg = await api(p, 'heartbeat')
       await patch(p, { cfg, paused: cfg.account.status !== 'active', nextHeartbeat: t + 5 * MIN })
     }
-    if (cfg.account.status !== 'active') return
+    if (cfg.account.status !== 'active') {
+      if (typeof force === 'string') await log(`${NAME[p]} на паузі: ${cfg.account.pause_reason || ''}`, 'error')
+      return
+    }
     // 1) approved sends first — they are what the admin is waiting for
     if (force === 'queue' || force === true || t >= (c.nextQueue || 0)) {
       await patch(p, { nextQueue: t + 2 * MIN })
@@ -504,6 +509,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       await log(`Підключено: ${r.account.platform} · ${r.account.handle}`)
       runTick(true)
       return { ok: true, account: r.account }
+    }
+    if (msg.type === 'resume' && PLATFORMS.includes(msg.platform)) {
+      const r = await api(msg.platform, 'resume')
+      if (!r.ok) return r
+      await log(`${NAME[msg.platform]}: паузу знято, перевіряю вхід`)
+      await patch(msg.platform, { paused: false, nextHeartbeat: 0, nextScan: 0 })
+      runTick('scan')
+      return { ok: true }
     }
     if (msg.type === 'unpair') {
       if (PLATFORMS.includes(msg.platform)) await patch(msg.platform, null)

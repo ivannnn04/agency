@@ -471,7 +471,16 @@ async function tickOne(p, force) {
     if (force === 'queue' || force === true || t >= (c.nextQueue || 0)) {
       await patch(p, { nextQueue: t + 2 * MIN })
       const { action } = await api(p, 'queue')
-      if (action) { await doAction(p, cfg, action); return }
+      if (action) {
+        await doAction(p, cfg, action)
+        // job pages are short reads: a few in a row, at a person's pace
+        for (let n = 1, last = action; last?.kind === 'detail' && n < 4 && Date.now() - t < 75_000; n++) {
+          await human(4000, 9000)
+          last = (await api(p, 'queue')).action
+          if (last) await doAction(p, cfg, last)
+        }
+        return
+      }
     }
     // 2) the board: every scan_minutes from the CRM (default 15) plus a random spread
     if (force === 'scan' || t >= (c.nextScan || 0)) {
@@ -546,6 +555,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (PLATFORMS.includes(msg.platform)) await patch(msg.platform, null)
       return { ok: true }
     }
+    if (msg.type === 'decisions') return { ok: true, ...(await api(msg.platform, 'decisions')) }
     if (msg.type === 'state') { await migrate(); return { ok: true } }
     if (msg.type === 'run') { runTick(msg.what, PLATFORMS.includes(msg.platform) ? msg.platform : null); return { ok: true } }
     if (msg.type === 'snapshot') {

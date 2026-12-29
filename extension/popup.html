@@ -20,7 +20,12 @@
   .tabs button[aria-selected="true"] { background: #fff; color: #111; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
   .status { border: 1px solid #eee; border-radius: 10px; padding: 9px 10px; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-  .logs { max-height: 190px; overflow-y: auto; font-size: 11px; color: #555; border-top: 1px solid #eee; padding-top: 6px; }
+  .logs { max-height: 170px; overflow-y: auto; font-size: 11px; color: #555; border-top: 1px solid #eee; padding-top: 6px; }
+  .note { background: #fff6e5; border-radius: 8px; padding: 8px 10px; font-size: 12px; margin-bottom: 8px; }
+  .note a { color: #111; font-weight: 600; }
+  .logs .item { padding: 5px 0; border-bottom: 1px solid #f3f3f3; }
+  .logs .item b { color: #111; display: block; font-weight: 600; }
+  .tone-wait { color: #8a5a00; } .tone-ok { color: #1e7e45; } .tone-no { color: #666; } .tone-bad { color: #c0392b; }
   .logs div { padding: 2px 0; }
   .logs .error { color: #c0392b; }
   .err { color: #c0392b; font-size: 12px; }
@@ -51,7 +56,13 @@
       <button class="ghost" data-run="queue">Черга</button>
       <button class="ghost" data-run="inbox">Вхідні</button>
     </div>
-    <div class="logs" id="logs" style="margin-top:10px"></div>
+    <div id="crm" class="hidden" style="margin-top:10px">
+      <div id="headline" class="note hidden"></div>
+      <div id="counts" style="font-size:12px;color:#444;margin-bottom:4px"></div>
+      <div id="items" class="logs"></div>
+    </div>
+    <div style="font-size:11px;color:#666;font-weight:600;margin-top:10px">Журнал розширення</div>
+    <div class="logs" id="logs"></div>
   </section>
   <button class="ghost" id="snap">Зняти розмітку цієї сторінки</button>
   <div id="snapMsg" class="err" style="color:#666"></div>

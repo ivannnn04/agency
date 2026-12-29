@@ -832,6 +832,46 @@ const older = (v: string | undefined | null, min: string) => {
   return false
 }
 
+// What became of each brief of this account, in plain words: the extension
+// shows it, so "read, but no letter" is never a mystery
+export async function decisions(acc: Account) {
+  const s = await getSettings()
+  const { data } = await supabaseAdmin.from('outreach_jobs')
+    .select('id, platform, title, brief, status, score, reject_reason, bid_text, bid_problem, raw, updated_at')
+    .eq('account_id', acc.id).gte('created_at', hoursAgo(72)).order('updated_at', { ascending: false }).limit(300)
+  const jobs = (data ?? []) as Job[]
+  const isUnread = (j: Job) => j.status === 'detail' || (j.status === 'new' && unread(j))
+  const auto = s.auto_enabled && acc.auto_send
+  const what = (j: Job): { text: string; tone: 'wait' | 'ok' | 'no' | 'bad' } => {
+    switch (j.status) {
+      case 'card': return j.bid_text
+        ? { text: `Лист готовий, чекає твого «Надіслати»${j.bid_problem ? `. Чому не сам: ${j.bid_problem}` : ''}`, tone: 'wait' }
+        : { text: `Листа немає: ${j.bid_problem ?? 'невідома причина'}`, tone: 'bad' }
+      case 'waiting': return { text: j.bid_problem ?? (acc.test_passed ? 'Підходить. Чекає місця: денний ліміт або забагато листів одразу' : 'Підходить. Чекає, поки ти підтвердиш перший лист'), tone: 'wait' }
+      case 'approved': return { text: 'У черзі на відправку', tone: 'ok' }
+      case 'sent': return { text: 'Надіслано', tone: 'ok' }
+      case 'failed': return { text: `Не надіслано: ${j.bid_problem ?? 'невідома причина'}`, tone: 'bad' }
+      case 'new': case 'processing': return j.bid_problem
+        ? { text: `Лист ще не вийшов, спробую знову: ${j.bid_problem}`, tone: 'bad' }
+        : { text: 'CRM оцінює й пише лист', tone: 'wait' }
+      default: return { text: `Не підходить: ${j.reject_reason ?? '—'}`, tone: 'no' }
+    }
+  }
+  const n = (...st: string[]) => jobs.filter(j => st.includes(j.status) && !isUnread(j)).length
+  const cards = jobs.filter(j => j.status === 'card' && j.bid_text).length
+  const headline = acc.status !== 'active' ? null
+    : cards > 0 && !acc.test_passed ? `Перший лист готовий: підтвердь його в Telegram або CRM. ${auto ? 'Далі листи підуть самі' : 'Автовідправка вимкнена, тож підтверджувати треба буде кожен'}`
+      : cards > 0 ? `Чекають твого рішення: ${cards}`
+        : !auto ? 'Автовідправка вимкнена: кожен лист чекатиме твого підтвердження' : null
+  const shown = jobs.filter(j => !isUnread(j))
+  return {
+    headline,
+    counts: { unread: jobs.filter(isUnread).length, waiting: n('waiting', 'new', 'processing', 'approved'), card: n('card'), sent: n('sent'), rejected: n('rejected', 'skipped', 'scam') },
+    items: [...shown.filter(j => j.status === 'card'), ...shown.filter(j => j.status !== 'card')].slice(0, 15)
+      .map(j => ({ title: (j.title || (j.brief ?? '').slice(0, 70) || 'Без назви').slice(0, 90), t: j.updated_at, ...what(j) })),
+  }
+}
+
 export async function takeAction(acc: Account, extVersion?: string) {
   acc = await resumeIfDue(acc)
   if (acc.status !== 'active') return null

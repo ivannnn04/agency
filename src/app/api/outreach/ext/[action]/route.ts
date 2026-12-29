@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse, after } from 'next/server'
 import {
   accountFromRequest, pairAccount, heartbeat, ingestJobs, takeAction, recordResult,
-  handleInbox, handleThread, pauseAccount, logEvent, tickIfIdle, checkIdentity, resumeByPerson, type ExtJob,
+  handleInbox, handleThread, pauseAccount, logEvent, tickIfIdle, checkIdentity, resumeByPerson, decisions, type ExtJob,
 } from '@/lib/outreach/engine'
 import { notify, esc } from '@/lib/outreach/telegram'
 
@@ -67,6 +67,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ act
       await pauseAccount(acc, String(body.kind ?? 'stop'), String(body.message ?? '').slice(0, 300))
       return json({ ok: true })
     }
+
+    case 'decisions':
+      return json(await decisions(acc))
 
     case 'resume':
       return json(await resumeByPerson(acc))

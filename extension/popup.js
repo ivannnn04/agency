@@ -37,8 +37,26 @@ async function render() {
   document.querySelectorAll('[data-run]').forEach(b => { b.dataset.for = site })
   // the Behance inbox is not read yet
   document.querySelector('[data-run="inbox"]').classList.toggle('hidden', site === 'behance')
+  showDecisions(conns[site]?.token ? site : null, server || DEFAULT_SERVER)
   $('logs').innerHTML = logs.filter(l => siteOf(l) === site).map(l =>
     `<div class="${l.level}">${fmt(l.t)} · ${escapeHtml(l.line)}</div>`).join('') || `<div>${conns[site]?.token ? 'Журнал порожній' : `${NAME[site]} не підключено`}</div>`
+}
+
+// What the CRM decided about each job it was given
+let asked = { site: null, t: 0 }
+async function showDecisions(site, server) {
+  if (asked.site === site && Date.now() - asked.t < 5000) return
+  if (asked.site !== site) $('crm').classList.add('hidden')
+  asked = { site, t: Date.now() }
+  if (!site) return
+  const r = await send({ type: 'decisions', platform: site }).catch(() => null)
+  if (!r?.ok || !r.items || asked.site !== site) return
+  const c = r.counts
+  $('headline').classList.toggle('hidden', !r.headline)
+  $('headline').innerHTML = r.headline ? `${escapeHtml(r.headline)}. <a href="${escapeHtml(server)}/outreach" target="_blank">Відкрити CRM</a>` : ''
+  $('counts').textContent = `За 3 дні: ще не прочитано ${c.unread} · у роботі ${c.waiting} · чекає тебе ${c.card} · надіслано ${c.sent} · не підходить ${c.rejected}`
+  $('items').innerHTML = r.items.map(i => `<div class="item"><b>${escapeHtml(i.title)}</b><span class="tone-${i.tone}">${escapeHtml(i.text)}</span></div>`).join('') || '<div>CRM ще нічого не вирішила</div>'
+  $('crm').classList.remove('hidden')
 }
 
 document.querySelectorAll('[data-site]').forEach(b => { b.onclick = () => chrome.storage.local.set({ tab: b.dataset.site }) })

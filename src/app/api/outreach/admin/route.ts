@@ -5,6 +5,7 @@ import { requireAdmin } from '@/lib/adminAuth'
 import { getSettings, setSetting, DEFAULTS } from '@/lib/outreach/settings'
 import { approveJob, skipJob, rewriteJob, setManualBid, tick, decideFollowup, reconsiderRejected } from '@/lib/outreach/engine'
 import { SERVICES, CATEGORIES } from '@/lib/outreach/filter'
+import { latinName } from '@/lib/outreach/fanout'
 import { accountStats } from '@/lib/outreach/stats'
 import { tgApi, notify } from '@/lib/outreach/telegram'
 
@@ -82,6 +83,7 @@ export async function GET(req: NextRequest) {
 }
 
 const ACCOUNT_FIELDS = ['platform', 'handle', 'owner_name', 'sender_name', 'voice', 'auto_send', 'daily_limit', 'followup_daily_limit', 'min_credits', 'status', 'specialties']
+const NAME_HINT = 'Ім\'я в бідах пиши латинкою: ним підписується лист клієнту'
 const CATEGORY_KEYS = new Set(CATEGORIES.map(c => c.key).concat('other'))
 const CASE_FIELDS = ['account_id', 'platform', 'code', 'label', 'industry', 'kind', 'title', 'fits', 'url', 'extra_urls', 'proofs', 'active']
 const pick = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k]]))
@@ -96,12 +98,14 @@ export async function POST(req: NextRequest) {
     case 'account_create': {
       const row = pick(body, ACCOUNT_FIELDS)
       if (!row.handle || !['dribbble', 'behance'].includes(String(row.platform))) return bad('Потрібні платформа і нік')
+      if (row.sender_name && !latinName(String(row.sender_name))) return bad(NAME_HINT)
       const { data, error } = await supabaseAdmin.from('outreach_bot_accounts').insert(row).select('id').single()
       if (error) return bad(error.message)
       return NextResponse.json({ ok: true, id: data.id })
     }
     case 'account_update': {
       const patch = pick(body, ACCOUNT_FIELDS)
+      if (patch.sender_name && !latinName(String(patch.sender_name))) return bad(NAME_HINT)
       if ('specialties' in patch) {
         if (!Array.isArray(patch.specialties)) return bad('specialties: список')
         patch.specialties = [...new Set((patch.specialties as unknown[]).map(String).filter(k => CATEGORY_KEYS.has(k)))]

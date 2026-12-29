@@ -50,7 +50,7 @@ async function statusText() {
 async function statsText() {
   const since = (h: number) => new Date(Date.now() - h * 3600_000).toISOString()
   const row = async (h: number) => {
-    const { count: seen } = await supabaseAdmin.from('outreach_jobs').select('id', { count: 'exact', head: true }).gte('created_at', since(h))
+    const { count: seen } = await supabaseAdmin.from('outreach_jobs').select('id', { count: 'exact', head: true }).not('external_id', 'like', '%::acc:%').gte('created_at', since(h))
     const { count: rej } = await supabaseAdmin.from('outreach_jobs').select('id', { count: 'exact', head: true }).in('status', ['rejected', 'scam']).gte('created_at', since(h))
     const { count: sent } = await supabaseAdmin.from('outreach_proposals').select('id', { count: 'exact', head: true }).gte('sent_at', since(h))
     const { count: rep } = await supabaseAdmin.from('outreach_proposals').select('id', { count: 'exact', head: true }).gte('replied_at', since(h))

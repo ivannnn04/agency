@@ -41,6 +41,7 @@ export function validateMessage(text: string, opts: {
   platform: string
   cases: CaseRef[]
   usedUrls?: string[]      // a follow-up never repeats a link from the first letter
+  sender?: { name: string; profileUrl: string; profileLine: string; lead: boolean }   // who signs; the studio account by default
 }): { ok: boolean; problems: string[]; caseCodes: string[] } {
   const problems: string[] = []
   const platform = opts.platform === 'behance' ? 'behance' : 'dribbble'
@@ -48,14 +49,17 @@ export function validateMessage(text: string, opts: {
   const lines = t.split('\n').map(l => l.trim())
   const nonEmpty = lines.filter(Boolean)
 
-  // Signature: "Ivan" then the profile line
+  // Signature: the sender's name, then their profile line
+  const sender = opts.sender ?? { name: 'Ivan', profileUrl: PROFILE_URL[platform], profileLine: PROFILE_LINE[platform], lead: true }
   const last = nonEmpty[nonEmpty.length - 1] ?? ''
   const prev = nonEmpty[nonEmpty.length - 2] ?? ''
-  if (norm(last) !== norm(PROFILE_LINE[platform]) && !last.toLowerCase().startsWith(`${platform}:`)) {
-    problems.push(`останній рядок має бути «${PROFILE_LINE[platform]}»`)
+  if (norm(last) !== norm(sender.profileLine) && !last.toLowerCase().startsWith(`${platform}:`)) {
+    problems.push(`останній рядок має бути «${sender.profileLine}»`)
   }
-  if (prev !== 'Ivan') problems.push('перед профілем має стояти підпис «Ivan»')
+  if (prev !== sender.name) problems.push(`перед профілем має стояти підпис «${sender.name}»`)
   const body = nonEmpty.slice(0, -2).join('\n')
+  // a colleague links the studio's cases, so the letter says whose work it is
+  if (opts.kind === 'bid' && !sender.lead && !/\bgudrix\b/i.test(body)) problems.push('немає згадки, що автор працює в Gudrix')
 
   const n = words(body)
   const [min, max] = opts.kind === 'bid' ? [45, 160] : [25, 95]
@@ -65,7 +69,7 @@ export function validateMessage(text: string, opts: {
   // Opening: the hook, never a greeting card or an introduction
   const first = (nonEmpty[0] ?? '').toLowerCase()
   if (/^(hi|hey|hello|dear|greetings|good (morning|afternoon|evening))\b/.test(first)) problems.push('не починати з привітання — першим іде хук')
-  if (/^(i'?m ivan|i am ivan|my name)/.test(first)) problems.push('представлення не може бути першим реченням')
+  if (first.startsWith(`i'm ${sender.name.toLowerCase()}`) || first.startsWith(`i am ${sender.name.toLowerCase()}`) || /^my name/.test(first)) problems.push('представлення не може бути першим реченням')
   if (/^you want\b/.test(first)) problems.push('не починати з «You want…»')
 
   if (t.includes('!')) problems.push('знак оклику заборонено')
@@ -78,7 +82,7 @@ export function validateMessage(text: string, opts: {
 
   // Links: only cases from the library on the allowed platform, plus the profile
   const allowed = allowedCaseUrls(opts.cases, platform)
-  const profile = norm(PROFILE_URL[platform])
+  const profile = norm(sender.profileUrl)
   const links = [...t.matchAll(URL_RE)].map(m => m[0])
   const caseLinks: string[] = []
   for (const l of links) {

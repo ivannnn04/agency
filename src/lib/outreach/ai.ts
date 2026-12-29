@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import supabaseAdmin from '@/lib/supabaseAdmin'
-import { BID_RULES, FOLLOWUP_RULES, SELECTION_RULES, PROFILE_LINE } from './playbook'
+import { BID_RULES, FOLLOWUP_RULES, SELECTION_RULES } from './playbook'
+import type { Sender } from './fanout'
 
 // Claude for the outreach autopilot: a cheap model scores a job, a stronger
 // one writes the bid / follow-up. Each call retries on overload, then tries
@@ -147,6 +148,11 @@ function casesBlock(cases: CaseRow[]) {
   ].join('\n')).join('\n\n')
 }
 
+// In the request, not in the system prompt: the rules and the case library
+// stay the same for every account and are read from the prompt cache
+const senderBlock = (s: Sender) =>
+  `SENDER: ${s.name}${s.lead ? ', design lead at Gudrix' : ', works at the Gudrix studio'}. The message ends with exactly these two lines:\n${s.name}\n${s.profileLine}\n`
+
 export interface BidDraft { bid: string; hook_type: string; case_codes: string[]; no_close_case: boolean }
 
 export async function writeBid(input: {
@@ -155,16 +161,26 @@ export async function writeBid(input: {
   platform: string
   cases: CaseRow[]
   lastHook?: string | null
+  sender: Sender
+  others?: string[]  // letters our other accounts have written to this brief
   problem?: string   // why the previous attempt failed the check
 }): Promise<BidDraft> {
   const platform = input.platform === 'behance' ? 'behance' : 'dribbble'
   const r = await structured<BidDraft>('bid', [BID_MODEL, FALLBACK_MODEL], {
     system:
-      BID_RULES + `\n\nPLATFORM: ${platform}. The letter ends with:\nIvan\n${PROFILE_LINE[platform]}\n\n` +
+      BID_RULES + `\n\nPLATFORM: ${platform}.\n\n` +
       `CASE LIBRARY for this platform (use only these links):\n\n${casesBlock(input.cases)}\n\n` + DATA_NOTE,
     user:
       `<brief>\nTitle: ${input.job.title ?? '—'}\nBudget: ${input.job.budget_text ?? '—'}\n` +
       `Client first name: ${input.firstName ?? 'unknown — do not address by name'}\n\n${(input.job.brief ?? '').slice(0, 6000)}\n</brief>\n\n` +
+      senderBlock(input.sender) +
+      (input.sender.lead ? '' : `Say once, in passing and not in the first sentence, that ${input.sender.name} works at Gudrix: the linked cases are the studio's work.\n`) +
+      (input.others?.length
+        ? `\n<colleagues_letters>\n${input.others.slice(-9).map(o => o.slice(0, 1400)).join('\n---\n')}\n</colleagues_letters>\n` +
+          `Colleagues from the same studio have already written these letters to this client. ${input.sender.name}'s letter has to be worth reading next to them: ` +
+          'a different opening and hook, a different part of the brief, a different concrete thought and a different question. Reuse none of their sentences. ' +
+          'Prefer cases they have not linked when those are close enough. Never comment on their letters and never claim to be unconnected to them.\n'
+        : '') +
       (input.lastHook ? `The previous letter used hook type ${input.lastHook}; use a different type.\n` : '') +
       (input.problem ? `\nThe previous draft was rejected by the checker: ${input.problem}. Fix exactly that.` : ''),
     tool: {
@@ -197,6 +213,7 @@ export async function writeFollowup(input: {
   platform: string
   usedText: string
   cases: CaseRow[]
+  sender: Sender
   problem?: string
   stage?: number
   total?: number
@@ -206,11 +223,12 @@ export async function writeFollowup(input: {
   const last = stage >= (input.total ?? 1)
   const r = await structured<{ text: string }>('followup', [BID_MODEL, FALLBACK_MODEL], {
     system:
-      FOLLOWUP_RULES + `\n\nPLATFORM: ${platform}. End with:\nIvan\n${PROFILE_LINE[platform]}\n\n` +
+      FOLLOWUP_RULES + `\n\nPLATFORM: ${platform}.\n\n` +
       `CASE LIBRARY for this platform:\n\n${casesBlock(input.cases)}\n\n` + DATA_NOTE,
     user:
       `<brief>\nTitle: ${input.job.title ?? '—'}\nClient first name: ${input.firstName ?? 'unknown'}\n\n${(input.job.brief ?? '').slice(0, 4000)}\n</brief>\n\n` +
       `<our_messages_so_far>\n${input.usedText.slice(0, 5000)}\n</our_messages_so_far>\n\n` +
+      senderBlock(input.sender) +
       `This is follow-up ${stage} of ${input.total ?? 1}${last ? ' — the LAST one' : ''}. Follow the plan for this step.` +
       (input.problem ? `\n\nThe previous draft was rejected: ${input.problem}. Fix exactly that.` : ''),
     tool: {

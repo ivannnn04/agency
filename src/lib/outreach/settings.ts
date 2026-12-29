@@ -8,6 +8,7 @@ import { DEFAULT_SERVICES } from './filter'
 export interface OutreachSettings {
   auto_enabled: boolean            // global switch (/auto on|off)
   bid_all: boolean                 // bid on every brief: no budget floor, no service filter, Claude does not reject
+  every_account: boolean           // every account writes its own letter to every brief; off = one account per brief
   followups_auto: boolean          // follow-ups go out by themselves
   budget_floor_usd: number
   services: string[]               // what we take on (filter.ts SERVICES keys)
@@ -96,6 +97,7 @@ export const DEFAULTS: OutreachSettings = {
   no_budget_cost: { min: 1000, max: 2000 },
   digest_hours: 6,
   scan_minutes: 15,
+  every_account: true,
   rate_limit_pause_hours: 3,
   selectors: DEFAULT_SELECTORS,
 }

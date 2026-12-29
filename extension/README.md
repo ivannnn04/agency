@@ -20,9 +20,11 @@ profile and do not log into the same Dribbble account in two profiles.
 
 - In the CRM add every account (Аутріч → Автопілот → Акаунти → «Додати акаунт»), set
   **«Що подає»** (branding, websites, apps…; nothing ticked = any brief) and the daily cap.
-- Every profile reads the board, but each brief gets exactly one account: the CRM picks a live
-  account that does this kind of work and has the most room left today. A client who already
-  got an intro from any of our accounts gets none from another.
+- Every profile reads the board and every account writes its own letter to every fresh brief,
+  signed with its «Ім'я в бідах» and linking its own profile (CRM → Налаштування → «Кожен акаунт
+  пише на кожен бриф»; off = one brief, one account). A letter is written only when the account
+  has room under its daily and per-pass caps; until then the brief waits, up to 72 hours. As soon
+  as the client answers one account, the others stop writing about that brief.
 - The extension reports which login it sees on the platform's pages. The first one is
   remembered; if the profile later shows another login, or the same login as another profile,
   that account pauses and Telegram says why. Fix the login, then CRM → Акаунти →

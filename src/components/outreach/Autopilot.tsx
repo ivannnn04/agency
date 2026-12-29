@@ -31,7 +31,7 @@ interface CaseRow {
   details?: string | null; shots?: { url: string; title: string; types?: string; summary?: string }[] | null
 }
 type Settings = Record<string, unknown> & {
-  auto_enabled: boolean; bid_all: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; min_score_card: number; pass_limit: number; scan_minutes: number
+  auto_enabled: boolean; bid_all: boolean; every_account: boolean; followups_auto: boolean; budget_floor_usd: number; min_score_auto: number; min_score_card: number; pass_limit: number; scan_minutes: number
   max_failures_24h: number; repeat_client_days: number; stop_topics: string[]; lead_magnets: string[]; identity: string
   services: string[]
   no_budget_cost: { min: number; max: number }; digest_hours: number; rate_limit_pause_hours: number
@@ -53,7 +53,7 @@ const TABS = [
 type Tab = typeof TABS[number][0]
 
 const STATUS_LABEL: Record<string, string> = {
-  new: 'нова', processing: 'обробляється', detail: 'читаю сторінку', card: 'чекає рішення', approved: 'у черзі на відправку',
+  waiting: 'чекає місця в акаунта', new: 'нова', processing: 'обробляється', detail: 'читаю сторінку', card: 'чекає рішення', approved: 'у черзі на відправку',
   failed: 'не надіслано', sent: 'надіслано', rejected: 'відсіяно', scam: 'скам', skipped: 'пропущено',
 }
 const fmt = (d: string | null) => d ? new Date(d).toLocaleString('uk-UA', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'
@@ -128,7 +128,7 @@ export default function Autopilot() {
         ))}
       </div>
 
-      {tab === 'queue' && <Jobs ov={ov} statuses="card,failed,approved,detail,new,processing" mode="queue" />}
+      {tab === 'queue' && <Jobs ov={ov} statuses="card,failed,approved,detail,new,processing,waiting" mode="queue" />}
       {tab === 'rejected' && <Jobs ov={ov} statuses="rejected,scam,skipped" mode="rejected" />}
       {tab === 'accounts' && <Accounts ov={ov} reload={() => setNow(Date.now())} />}
       {tab === 'cases' && <Cases ov={ov} reload={() => setNow(Date.now())} />}
@@ -306,7 +306,9 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
             </tbody>
           </table>
           <p className="text-[11px] text-gray-400 px-3 pb-2">
-            Кожен бриф бере один акаунт: живий, що подає цей тип робіт, з найбільшим запасом на сьогодні. Відповіді рахуються з вхідних того самого акаунта.
+            {ov.settings.every_account
+              ? 'Кожен акаунт пише свій лист на кожен свіжий бриф зі своєї дошки, у межах своєї денної стелі. Щойно клієнт відповів одному, решта йому більше не пишуть.'
+              : 'Кожен бриф бере один акаунт: живий, що подає цей тип робіт, з найбільшим запасом на сьогодні.'} Відповіді рахуються з вхідних того самого акаунта.
           </p>
         </div>
       )}
@@ -395,7 +397,7 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
               <NumberField label="Автобідів / добу" value={a.daily_limit} onSave={v => update(a.id, { daily_limit: v })} />
               <NumberField label="Мін. кредитів" value={a.min_credits} onSave={v => update(a.id, { min_credits: v })} />
               <NumberField label="Фолоуапів / добу" value={a.followup_daily_limit} onSave={v => update(a.id, { followup_daily_limit: v })} />
-              <TextField label="Ім'я в бідах" value={a.sender_name ?? ''} onSave={v => update(a.id, { sender_name: v || null })} />
+              <TextField label="Ім'я в бідах (латинкою, підпис листа)" value={a.sender_name ?? ''} onSave={v => update(a.id, { sender_name: v || null })} />
               <label className="text-[11px] text-gray-400">Голос
                 <select value={a.voice} onChange={e => update(a.id, { voice: e.target.value })} className={input}>
                   <option value="we">«we» — студія</option><option value="i">«I» — перша особа</option>
@@ -414,7 +416,7 @@ function Accounts({ ov, reload }: { ov: Overview; reload: () => void }) {
           </select>
           <input className={input} placeholder="Нік на платформі" value={draft.handle} onChange={e => setDraft(d => ({ ...d, handle: e.target.value }))} />
           <input className={input} placeholder="Чий акаунт" value={draft.owner_name} onChange={e => setDraft(d => ({ ...d, owner_name: e.target.value }))} />
-          <input className={input} placeholder="Ім'я в бідах" value={draft.sender_name} onChange={e => setDraft(d => ({ ...d, sender_name: e.target.value }))} />
+          <input className={input} placeholder="Ім'я в бідах, латинкою" value={draft.sender_name} onChange={e => setDraft(d => ({ ...d, sender_name: e.target.value }))} />
           <button className={dark} disabled={!draft.handle.trim()} onClick={async () => {
             try { await admin({ op: 'account_create', ...draft, handle: draft.handle.trim() }); setDraft(d => ({ ...d, handle: '', owner_name: '', sender_name: '' })); reload() }
             catch (e) { setErr((e as Error).message) }
@@ -547,6 +549,10 @@ function SettingsTab({ ov, reload }: { ov: Overview; reload: () => void }) {
         <label className="text-xs text-gray-600 flex items-center gap-2 sm:col-span-2">
           <input type="checkbox" checked={s.bid_all} onChange={e => put('bid_all', e.target.checked)} />
           <b>Бідатись на все</b> — без порогу бюджету й фільтра послуг (відсіюється тільки скам і порожні брифи)
+        </label>
+        <label className="text-xs text-gray-600 flex items-center gap-2 sm:col-span-2">
+          <input type="checkbox" checked={s.every_account} onChange={e => put('every_account', e.target.checked)} />
+          <span><b>Кожен акаунт пише на кожен бриф</b>: усі читають дошку, і кожен надсилає свій, інший лист від свого імені. Вимкнено: один бриф бере один акаунт</span>
         </label>
         <label className="text-xs text-gray-600 flex items-center gap-2">
           <input type="checkbox" checked={s.followups_auto} onChange={e => put('followups_auto', e.target.checked)} />

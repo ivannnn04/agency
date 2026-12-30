@@ -1,11 +1,13 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { Fragment, useState, useEffect, useRef, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useRates } from '@/lib/use-rates'
 import { Upload, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, CheckCircle, X, AlertTriangle, DollarSign, Plus, Edit2, Trash2, Users, Clock } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { SalaryPayment } from '@/types'
+import { finishedEntries } from '@/lib/timeEntries'
+import MemberHours from '@/components/payroll/MemberHours'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -454,6 +456,8 @@ function TrackerSalarySection({ accounts }: { accounts: Account[] }) {
   const [loading, setLoading]       = useState(true)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [payingRow, setPayingRow]   = useState<TrackerRow | null>(null)
+  const [loadError, setLoadError]   = useState('')
+  const [opened, setOpened]         = useState<Record<string, boolean>>({})   // whose hours are unfolded
 
   const periodKey = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}-01`
   const nextMonth = new Date(month.getFullYear(), month.getMonth() + 1, 1)
@@ -463,18 +467,16 @@ function TrackerSalarySection({ accounts }: { accounts: Account[] }) {
     const monthStart = new Date(month.getFullYear(), month.getMonth(), 1)
     const monthEnd   = new Date(month.getFullYear(), month.getMonth() + 1, 1)
 
-    const [{ data: members }, { data: ents }, { data: pays }] = await Promise.all([
+    setLoadError('')
+    const [{ data: members }, ents, { data: pays }] = await Promise.all([
       supabase.from('team_members').select('id,name,color,hourly_rate_usd,salary_type,monthly_salary_usd').order('name'),
-      supabase.from('time_entries')
-        .select('team_member_id,task_id,duration_seconds')
-        .not('ended_at', 'is', null)
-        .gte('started_at', monthStart.toISOString())
-        .lt('started_at', monthEnd.toISOString()),
+      finishedEntries<TrackerEntry>('team_member_id,task_id,duration_seconds', monthStart.toISOString(), monthEnd.toISOString())
+        .catch(e => { setLoadError((e as Error).message); return [] as TrackerEntry[] }),
       supabase.from('salary_payments').select('*').eq('period_month', periodKey),
     ])
 
     const secByMember: Record<string, number> = {}
-    for (const e of (ents ?? []) as TrackerEntry[]) {
+    for (const e of ents) {
       secByMember[e.team_member_id] = (secByMember[e.team_member_id] ?? 0) + (e.duration_seconds ?? 0)
     }
     const payByMember: Record<string, SalaryPayment> = {}
@@ -502,7 +504,7 @@ function TrackerSalarySection({ accounts }: { accounts: Account[] }) {
       })
     }
     setRows(list)
-    setEntries((ents ?? []) as TrackerEntry[])
+    setEntries(ents)
     setLoading(false)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [periodKey])
@@ -551,6 +553,8 @@ function TrackerSalarySection({ accounts }: { accounts: Account[] }) {
 
       {loading ? (
         <p className="text-sm text-gray-400 text-center py-8">Завантаження...</p>
+      ) : loadError ? (
+        <p className="text-sm text-red-500 text-center py-8">Не вдалося завантажити години: {loadError}</p>
       ) : rows.length === 0 ? (
         <p className="text-sm text-gray-400 text-center py-8">Немає затреканих годин за цей місяць</p>
       ) : (
@@ -571,17 +575,23 @@ function TrackerSalarySection({ accounts }: { accounts: Account[] }) {
               const isPaid = p?.status === 'paid'
               const seconds = isPaid ? p!.total_seconds : row.totalSeconds
               const amount  = isPaid ? p!.amount_usd    : row.amountUsd
+              const isOpen = !!opened[row.member.id]
+              const toggle = () => setOpened(o => ({ ...o, [row.member.id]: !o[row.member.id] }))
               return (
-                <tr key={row.member.id} className="hover:bg-gray-50/50">
+                <Fragment key={row.member.id}>
+                <tr className="hover:bg-gray-50/50 cursor-pointer" onClick={toggle}>
                   <td className="py-3 px-5">
-                    <div className="flex items-center gap-2.5">
+                    <button type="button" aria-expanded={isOpen} title="На що пішли години"
+                      onClick={e => { e.stopPropagation(); toggle() }}
+                      className="flex items-center gap-2.5 text-left">
+                      {isOpen ? <ChevronUp size={14} className="text-gray-400 flex-shrink-0" /> : <ChevronDown size={14} className="text-gray-400 flex-shrink-0" />}
                       <div
                         className="w-7 h-7 rounded-full flex items-center justify-center text-white font-semibold text-xs flex-shrink-0"
                         style={{ backgroundColor: row.member.color }}>
                         {row.member.name.charAt(0)}
                       </div>
                       <span className="font-medium text-gray-800">{row.member.name}</span>
-                    </div>
+                    </button>
                   </td>
                   <td className="py-3 px-4 text-right text-gray-700">
                     {row.member.salary_type === 'monthly' && seconds === 0 ? '—' : fmtDur(seconds)}
@@ -604,7 +614,7 @@ function TrackerSalarySection({ accounts }: { accounts: Account[] }) {
                       </span>
                     )}
                   </td>
-                  <td className="py-3 px-5 text-right">
+                  <td className="py-3 px-5 text-right cursor-default" onClick={e => e.stopPropagation()}>
                     {!p ? (
                       <button
                         onClick={() => confirm(row)}
@@ -621,6 +631,20 @@ function TrackerSalarySection({ accounts }: { accounts: Account[] }) {
                     ) : null}
                   </td>
                 </tr>
+                {isOpen && (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-4 bg-gray-50/60">
+                      <MemberHours
+                        key={periodKey}
+                        memberId={row.member.id}
+                        from={month.toISOString()}
+                        to={nextMonth.toISOString()}
+                        paidSeconds={isPaid && row.member.salary_type !== 'monthly' ? p!.total_seconds : undefined}
+                      />
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               )
             })}
           </tbody>

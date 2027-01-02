@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase'
-import { CURRENCIES, SIGN, dayOf, type Draft, type Entry, type Kind, type MyAccount, type Scope } from '@/lib/myMoney'
+import { SIGN, dayOf, type Draft, type Entry, type Kind, type MyAccount, type Scope } from '@/lib/myMoney'
 import type { Currency } from '@/types'
 
 export class SetupError extends Error {}
@@ -44,12 +44,6 @@ export function dayLabel(day: string): string {
   const d = new Date(`${day}T00:00:00`)
   return d.toLocaleDateString('uk-UA', { weekday: 'short', day: 'numeric', month: 'long', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })
 }
-
-const KEY = 'gudrix:myMoneyCurrency'
-export function savedCurrency(): Currency {
-  try { const c = localStorage.getItem(KEY) as Currency; return CURRENCIES.includes(c) ? c : 'EUR' } catch { return 'EUR' }
-}
-export function saveCurrency(c: Currency) { try { localStorage.setItem(KEY, c) } catch { /* storage blocked */ } }
 
 const LAST = 'gudrix:myMoneyOwnAccount:'
 export function rememberAccount(a: MyAccount) { try { localStorage.setItem(LAST + a.currency, a.id) } catch { /* storage blocked */ } }

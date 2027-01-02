@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowUp, Camera, Check, ChevronLeft, ChevronRight, Download, Loader2, Mic, Plus, Search, Square, X } from 'lucide-react'
 import { useRates } from '@/lib/use-rates'
-import { CURRENCIES, SIGN, dayOf, type Draft, type Entry, type MyAccount, type Scope } from '@/lib/myMoney'
+import { dayOf, type Draft, type Entry, type MyAccount, type Scope } from '@/lib/myMoney'
 import type { Currency } from '@/types'
 import AccountSheet from './AccountSheet'
 import Balance from './Balance'
@@ -12,12 +12,15 @@ import ExportSheet from './ExportSheet'
 import PostSheet from './PostSheet'
 import { Segmented } from './Sheet'
 import { useVoice } from './useVoice'
-import { SetupError, about, autoAccount, blank, call, dayLabel, money, saveCurrency, savedCurrency, withAccount, type Loaded } from './client'
+import { SetupError, about, autoAccount, blank, call, dayLabel, money, withAccount, type Loaded } from './client'
 
 // The owner's private finances (/my-money). Made for the phone: say or type
 // «кава 85 грн», and it is saved with a category and today's date.
 
 type Filter = 'all' | Scope
+// Every total is in euro, like the rest of the finances in the app. A note keeps
+// its own currency; one without a named currency is in euro too.
+const currency: Currency = 'EUR'
 interface Saved { text: string; entries?: Draft[] }
 
 const monthName = (m: string) => {
@@ -29,7 +32,7 @@ const moveMonth = (m: string, by: number) => {
   return dayOf(new Date(y, n - 1 + by, 1)).slice(0, 7)
 }
 
-// Drawn on the phone only: the month, «today» and the currency are the phone's,
+// Drawn on the phone only: the month and «today» are the phone's,
 // not the server's
 const never = () => () => {}
 export default function MyMoney() {
@@ -41,7 +44,6 @@ function Screen() {
   const [month, setMonth] = useState(() => dayOf().slice(0, 7))
   const [filter, setFilter] = useState<Filter>('all')
   const [category, setCategory] = useState<string | null>(null)
-  const [currency, setCurrency] = useState<Currency>(savedCurrency)
   const [searching, setSearching] = useState(false)
   const [q, setQ] = useState('')
   const [data, setData] = useState<Loaded | null>(null)
@@ -151,7 +153,7 @@ function Screen() {
       if (last?.[0] === e.day) last[1].push(e); else days.push([e.day, [e]])
     }
     return { sum, cats: [...cats].sort((a, b) => b[1] - a[1]), days }
-  }, [inScope, convert, currency, category])
+  }, [inScope, convert, category])
   const [allCats, setAllCats] = useState(false)
   const catRows = allCats ? view.cats : view.cats.slice(0, 5)
   const top = view.cats[0]?.[1] ?? 0
@@ -173,11 +175,8 @@ function Screen() {
         <div className="max-w-xl mx-auto px-4 pt-3 pb-8">
           <h1 className="sr-only">Мої фінанси</h1>
 
-          <div className="flex gap-2 mb-3">
-            <div className="flex-1 min-w-0">
-              <Segmented<Filter> name="Чиї гроші" value={filter} options={[['all', 'Усе'], ['personal', 'Особисті'], ['business', 'Бізнес']]} onChange={f => { setFilter(f); setCategory(null) }} />
-            </div>
-            <Segmented name="Моя валюта" value={currency} options={CURRENCIES.map(c => [c, SIGN[c]])} onChange={c => { setCurrency(c); saveCurrency(c) }} />
+          <div className="mb-3">
+            <Segmented<Filter> name="Чиї гроші" value={filter} options={[['all', 'Усе'], ['personal', 'Особисті'], ['business', 'Бізнес']]} onChange={f => { setFilter(f); setCategory(null) }} />
           </div>
 
           {data && !setup && !searching && (

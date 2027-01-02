@@ -4,6 +4,15 @@ import { useState } from 'react'
 import { signIn } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
 
+// The page the admin was opening when asked to sign in; the dashboard otherwise
+function wanted(): string {
+  const raw = new URLSearchParams(window.location.search).get('callbackUrl')
+  if (!raw) return '/overview'
+  const url = new URL(raw, window.location.origin)
+  const own = url.origin === window.location.origin && !['/', '/login'].includes(url.pathname)
+  return own ? url.pathname + url.search : '/overview'
+}
+
 export default function LoginPage() {
   const [tab, setTab]           = useState<'admin' | 'manager'>('admin')
   const [email, setEmail]       = useState('')
@@ -58,7 +67,7 @@ export default function LoginPage() {
 
         {tab === 'admin' ? (
           <button
-            onClick={() => signIn('google', { callbackUrl: '/overview' })}
+            onClick={() => signIn('google', { callbackUrl: wanted() })}
             className="w-full flex items-center justify-center gap-3 bg-white text-gray-800 font-medium py-3 px-6 rounded-xl hover:bg-gray-100 transition-colors"
           >
             <svg width="20" height="20" viewBox="0 0 24 24">

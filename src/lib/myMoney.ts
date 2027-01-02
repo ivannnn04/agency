@@ -15,6 +15,17 @@ export interface Draft {
   note: string | null
   day: string          // YYYY-MM-DD
   photos: string[]     // paths in the private bucket
+  account_id?: string | null      // one of the owner's own accounts
+  account_amount?: number | null  // the sum there, when its currency differs
+}
+
+// The owner's own account, card or cash
+export interface MyAccount {
+  id: string
+  name: string
+  currency: Currency
+  balance: number
+  counted_on: string
 }
 
 export interface Entry extends Draft {
@@ -72,6 +83,15 @@ export function readFields(b: Record<string, unknown>): Partial<Draft> | string 
   if ('photos' in b) {
     if (!Array.isArray(b.photos) || b.photos.length > 10 || !b.photos.every(isPhoto)) return 'Неправильне фото'
     out.photos = b.photos
+  }
+  if ('account_id' in b) {
+    if (b.account_id !== null && !isId(b.account_id)) return 'Рахунок не знайдено'
+    out.account_id = b.account_id
+  }
+  if ('account_amount' in b) {
+    const n = b.account_amount === null ? null : Math.round(Number(b.account_amount) * 100) / 100
+    if (n !== null && !(n > 0 && n < 1e12)) return 'Вкажи суму на рахунку'
+    out.account_amount = n
   }
   return out
 }

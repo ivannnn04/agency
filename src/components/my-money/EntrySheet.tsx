@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Camera, Check, Loader2, Send, Trash2, Undo2, X } from 'lucide-react'
 import { CATEGORIES, CURRENCIES, SIGN, type Draft, type Entry } from '@/lib/myMoney'
 import Sheet, { Segmented, field, label } from './Sheet'
-import { call, toNumber, uploadPhoto, type Loaded } from './client'
+import { autoAccount, call, money, rememberAccount, toNumber, uploadPhoto, withAccount, type Convert, type Loaded } from './client'
 
 interface Props {
   entry: Draft | Entry
@@ -12,14 +12,19 @@ interface Props {
   files?: File[]                       // photos picked before the form opened
   used: Loaded['used']
   links: Record<string, string>
+  mine: Loaded['mine']
+  convert: Convert
   onClose: () => void
   onSaved: (text: string) => void
   onPost: (e: Entry) => void
 }
 
-export default function EntrySheet({ entry, isNew, files, used, links, onClose, onSaved, onPost }: Props) {
+export default function EntrySheet({ entry, isNew, files, used, links, mine, convert, onClose, onSaved, onPost }: Props) {
   const [e, setE] = useState<Draft>(entry)
   const [amount, setAmount] = useState(entry.amount ? String(entry.amount).replace('.', ',') : '')
+  // undefined = nobody chose yet, the usual account is suggested
+  const [picked, setPicked] = useState<string | null | undefined>(isNew ? undefined : entry.account_id ?? null)
+  const [onAccount, setOnAccount] = useState<string | null>(entry.account_amount ? String(entry.account_amount).replace('.', ',') : null)
   const [photos, setPhotos] = useState<{ path: string; url: string }[]>(entry.photos.map(p => ({ path: p, url: links[p] ?? '' })))
   const [uploading, setUploading] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -59,6 +64,11 @@ export default function EntrySheet({ entry, isNew, files, used, links, onClose, 
     onClose()
   }
 
+  const accountId = picked === undefined ? autoAccount(e, mine) : picked
+  const account = e.scope === 'personal' ? mine?.find(a => a.id === accountId) : undefined
+  const other = account && account.currency !== e.currency ? account : undefined
+  const ownSum = onAccount ?? (other ? String(Math.round(convert(toNumber(amount) || 0, e.currency, other.currency) * 100) / 100).replace('.', ',') : '')
+
   async function run(job: () => Promise<unknown>, done: string) {
     if (busy) return
     setBusy(true); setError('')
@@ -68,7 +78,9 @@ export default function EntrySheet({ entry, isNew, files, used, links, onClose, 
   function save(then?: 'post') {
     const n = toNumber(amount)
     if (!(n > 0)) { setError('Вкажи суму'); return }
-    const next = { ...e, amount: n, photos: photos.map(p => p.path) }
+    if (other && !(toNumber(ownSum) > 0)) { setError(`Вкажи суму на рахунку «${other.name}»`); return }
+    const next = withAccount({ ...e, amount: n, photos: photos.map(p => p.path) }, accountId, mine, convert, other ? toNumber(ownSum) : undefined)
+    if (picked && account) rememberAccount(account)
     run(async () => {
       if (isNew) await call('POST', '', { action: 'add', entries: [next] })
       else await call('PATCH', '', next)
@@ -119,13 +131,13 @@ export default function EntrySheet({ entry, isNew, files, used, links, onClose, 
           <div className="flex-1 min-w-0">
             <label className={label} htmlFor="mm-amount">Сума</label>
             <input id="mm-amount" inputMode="decimal" autoComplete="off" autoFocus={isNew && !files?.length} disabled={posted} value={amount} placeholder="0"
-              onChange={x => setAmount(x.target.value.replace(/[^\d.,\s]/g, ''))}
+              onChange={x => { setAmount(x.target.value.replace(/[^\d.,\s]/g, '')); setOnAccount(null) }}
               className={`${field} !h-14 !text-2xl font-semibold disabled:opacity-60`} />
           </div>
           <div>
             <span className={label}>Валюта</span>
             <div className="flex h-14 items-center">
-              <Segmented name="Валюта" value={e.currency} disabled={posted} options={CURRENCIES.map(c => [c, SIGN[c]])} onChange={currency => set({ currency })} />
+              <Segmented name="Валюта" value={e.currency} disabled={posted} options={CURRENCIES.map(c => [c, SIGN[c]])} onChange={currency => { set({ currency }); setOnAccount(null) }} />
             </div>
           </div>
         </div>
@@ -157,6 +169,22 @@ export default function EntrySheet({ entry, isNew, files, used, links, onClose, 
             <Segmented name="Чиї гроші" value={e.scope} options={[['personal', 'Особисті'], ['business', 'Бізнес']]} onChange={scope => set({ scope })} />
           </div>
         </div>
+
+        {!posted && e.scope === 'personal' && !!mine?.length && (
+          <div>
+            <label className={label} htmlFor="mm-account">{e.type === 'income' ? 'Куди прийшли' : 'Звідки гроші'}</label>
+            <select id="mm-account" value={account?.id ?? ''} onChange={x => { setPicked(x.target.value || null); setOnAccount(null) }} className={field}>
+              <option value="">Не змінювати мої рахунки</option>
+              {mine.map(a => <option key={a.id} value={a.id}>{a.name} ({money(Number(a.balance), a.currency)})</option>)}
+            </select>
+            {other && (
+              <div className="mt-3">
+                <label className={label} htmlFor="mm-own">Сума на рахунку, {other.currency} (за курсом НБУ, можна змінити)</label>
+                <input id="mm-own" inputMode="decimal" autoComplete="off" value={ownSum} onChange={x => setOnAccount(x.target.value.replace(/[^\d.,\s]/g, ''))} className={field} />
+              </div>
+            )}
+          </div>
+        )}
 
         <div>
           <span className={label}>Фото</span>

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import supabaseAdmin from '@/lib/supabaseAdmin'
 import { ownerAccess } from '@/lib/ownerAuth'
-import { CATEGORIES, CURRENCIES, dayOf, isDay, isId, isPhoto, parseNote, readFields, type Draft, type Kind, type Scope } from '@/lib/myMoney'
+import { CATEGORIES, CURRENCIES, dayOf, isDay, isId, isPhoto, parseNote, readFields, type Draft, type Kind, type MyAccount, type Scope } from '@/lib/myMoney'
 import type { Currency } from '@/types'
 
 // The owner's private finances. Every request is checked against the owner's
@@ -16,19 +16,24 @@ const BUCKET = 'my-finance'
 const PAGE = 1000
 const HINT = 'Запусти міграцію supabase/my_finance_migration.sql у Supabase SQL Editor'
 
+const HINT_ACCOUNTS = 'Запусти міграцію supabase/my_accounts_migration.sql у Supabase SQL Editor'
+const noAccounts = (msg: string) => /my_accounts|account_id|account_amount/.test(msg) && /schema cache|does not exist/i.test(msg)
+
 const fail = (msg: string, status = 400) => NextResponse.json(
+  /violates foreign key/.test(msg) ? { error: 'Цього рахунку вже немає. Онови сторінку' } :
+  noAccounts(msg) ? { error: HINT_ACCOUNTS } :
   /my_finance|my-finance|schema cache|does not exist|bucket not found/i.test(msg) ? { error: HINT, setup: true } : { error: msg }, { status })
 const gone = () => NextResponse.json({ error: 'Not found' }, { status: 404 })
 const isOwner = async () => await ownerAccess() === 'owner'
 
 type Row = Draft & { transaction_id: string | null; created_at: string }
 
-async function rows(build: (from: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<Row[]> {
-  const out: Row[] = []
+async function rows<T = Row>(build: (from: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
+  const out: T[] = []
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await build(from)
     if (error) throw new Error(error.message)
-    const part = (data ?? []) as Row[]
+    const part = (data ?? []) as T[]
     out.push(...part)
     if (part.length < PAGE) return out
   }
@@ -54,8 +59,61 @@ async function usedCategories(): Promise<{ type: Kind; scope: Scope; category: s
   })
 }
 
+// null = the accounts migration has not been run yet; the notes work without it
+async function myAccounts(): Promise<MyAccount[] | null> {
+  const { data, error } = await supabaseAdmin.from('my_accounts').select('id, name, currency, balance, counted_on').order('created_at')
+  if (!error) return (data ?? []) as MyAccount[]
+  if (/schema cache|does not exist/i.test(error.message)) return null
+  throw new Error(error.message)
+}
+
+// The same balances the finance menu of the common app shows
+async function businessAccounts() {
+  const { data, error } = await supabaseAdmin.from('accounts').select('id, name, currency, balance').order('created_at')
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
+
+// Everything for a period, for the Excel file: the notes, and the payments
+// already made in the common app
+async function forExport(from: string, to: string) {
+  interface Tx { day: string; date: string; type: string; amount: number; currency: Currency; to_amount: number | null; to_currency: Currency | null; comment: string | null; account_id: string; to_account_id: string | null; category_id: string | null; project_id: string | null; counterparty_id: string | null }
+  const next = new Date(`${to}T00:00:00Z`)
+  next.setUTCDate(next.getUTCDate() + 1)
+  const names = async (table: string) => {
+    const list = await rows<{ id: string; name: string }>(at => supabaseAdmin.from(table).select('id, name').order('id').range(at, at + PAGE - 1))
+    const map = new Map(list.map(x => [x.id, x.name]))
+    return (id: string | null) => (id && map.get(id)) || ''
+  }
+  const [entries, txs, account, category, project, counterparty, mine, business] = await Promise.all([
+    rows(at => supabaseAdmin.from(TABLE).select('*').gte('day', from).lte('day', to)
+      .order('day').order('created_at').order('id').range(at, at + PAGE - 1)),
+    rows<Tx>(at => supabaseAdmin.from('transactions').select('*').eq('is_planned', false)
+      .gte('date', `${from}T00:00:00Z`).lt('date', next.toISOString()).order('date').order('id').range(at, at + PAGE - 1)),
+    names('accounts'), names('categories'), names('projects'), names('counterparties'),
+    myAccounts(), businessAccounts(),
+  ])
+  return {
+    entries, mine, business,
+    payments: txs.map(t => ({
+      day: String(t.date).slice(0, 10), type: t.type, amount: Number(t.amount), currency: t.currency,
+      to_amount: t.to_amount === null ? null : Number(t.to_amount), to_currency: t.to_currency, comment: t.comment ?? '',
+      account: account(t.account_id), to_account: account(t.to_account_id), category: category(t.category_id),
+      project: project(t.project_id), counterparty: counterparty(t.counterparty_id),
+    })),
+  }
+}
+
 export async function GET(req: NextRequest) {
   if (!await isOwner()) return gone()
+  const exportFrom = req.nextUrl.searchParams.get('from')
+  if (exportFrom !== null) {
+    const to = req.nextUrl.searchParams.get('to')
+    if (!isDay(exportFrom) || !isDay(to) || exportFrom > to) return fail('Перевір дати: початок має бути не пізніше кінця')
+    try {
+      return NextResponse.json(await forExport(exportFrom, to), { headers: { 'Cache-Control': 'no-store' } })
+    } catch (e) { return fail((e as Error).message, 500) }
+  }
   const q = (req.nextUrl.searchParams.get('q') ?? '').replace(/[%*,()"\\]/g, ' ').trim().slice(0, 60)
   const month = req.nextUrl.searchParams.get('month') ?? ''
   if (!q && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return fail('Не вказано місяць')
@@ -67,13 +125,15 @@ export async function GET(req: NextRequest) {
       s = q ? s.or(`note.ilike.%${q}%,category.ilike.%${q}%`) : s.gte('day', `${month}-01`).lt('day', until)
       return s.order('day', { ascending: false }).order('created_at', { ascending: false }).order('id').range(from, from + PAGE - 1)
     })
-    const [used, photos, waiting] = await Promise.all([
+    const [used, photos, waiting, mine, business] = await Promise.all([
       usedCategories(),
       links(list.flatMap(e => e.photos ?? [])),
       rows(from => supabaseAdmin.from(TABLE).select('*').eq('scope', 'business').is('transaction_id', null)
         .order('day', { ascending: false }).order('id').range(from, from + PAGE - 1)),
+      myAccounts(),
+      businessAccounts(),
     ])
-    return NextResponse.json({ entries: list, used, photos, waiting }, { headers: { 'Cache-Control': 'no-store' } })
+    return NextResponse.json({ entries: list, used, photos, waiting, mine, business }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (e) { return fail((e as Error).message, 500) }
 }
 
@@ -81,7 +141,7 @@ export async function GET(req: NextRequest) {
 
 async function readByAI(text: string, base: { today: string; currency: Currency; scope: Scope }) {
   if (!process.env.ANTHROPIC_API_KEY) return null
-  const used = await usedCategories()
+  const [used, mine] = await Promise.all([usedCategories(), myAccounts().catch(() => null)])
   const names = (type: Kind) => [...new Set([...used.filter(c => c.type === type).map(c => c.category), ...CATEGORIES[type]])].slice(0, 60).join(', ')
   const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 12000, maxRetries: 0 })
   const msg = await anthropic.messages.create({
@@ -97,7 +157,8 @@ async function readByAI(text: string, base: { today: string; currency: Currency;
 - scope: «business» для витрат і доходів агенції (команда, підрядники, клієнти, реклама, робочі сервіси), «personal» для особистих. Якщо незрозуміло, став «${base.scope}».
 - category: обери найближчу з наявних; нову вигадуй, лише якщо жодна не підходить. Витрати: ${names('expense')}. Доходи: ${names('income')}.
 - note: що саме і кому, коротко, словами автора, без суми, валюти й дати.
-- day: YYYY-MM-DD; «вчора», «в понеділок», «3 числа» рахуй від сьогодні, у минуле. Якщо дати немає, став сьогодні.`,
+- day: YYYY-MM-DD; «вчора», «в понеділок», «3 числа» рахуй від сьогодні, у минуле. Якщо дати немає, став сьогодні.${mine?.length ? `
+- account: id рахунку, лише якщо його прямо названо («готівкою», «з картки моно»), інакше порожньо. Якщо рахунок названо, а валюту ні, currency = валюта рахунку. Рахунки: ${mine.map(a => `${a.id} = ${a.name} (${a.currency})`).join('; ')}.` : ''}`,
     tool_choice: { type: 'tool', name: 'save' },
     tools: [{
       name: 'save',
@@ -117,6 +178,7 @@ async function readByAI(text: string, base: { today: string; currency: Currency;
                 category: { type: 'string' },
                 note: { type: 'string' },
                 day: { type: 'string' },
+                ...(mine?.length ? { account: { type: 'string', enum: [...mine.map(a => a.id), ''] } } : {}),
               },
               required: ['type', 'scope', 'amount', 'currency', 'category', 'note', 'day'],
             },
@@ -133,6 +195,7 @@ async function readByAI(text: string, base: { today: string; currency: Currency;
   return found.slice(0, 20).map(f => {
     const raw = { ...(f as Record<string, unknown>) }
     if (!isDay(raw.day)) raw.day = base.today
+    if (raw.scope !== 'business' && mine?.some(a => a.id === raw.account)) raw.account_id = raw.account
     return readFields(raw)
   }).filter((f): f is Partial<Draft> => typeof f !== 'string' && !!f.amount)
 }
@@ -172,7 +235,9 @@ export async function POST(req: NextRequest) {
       const f = readFields(b)
       if (typeof f === 'string') return fail(f)
       if (!isId(b.id) || !f.type || !f.scope || !f.amount || !f.currency || !f.day) return fail('Не вистачає даних запису')
-      clean.push({ id: b.id, type: f.type, scope: f.scope, amount: f.amount, currency: f.currency, category: f.category ?? null, note: f.note ?? null, day: f.day, photos: f.photos ?? [] })
+      clean.push({ id: b.id, type: f.type, scope: f.scope, amount: f.amount, currency: f.currency, category: f.category ?? null, note: f.note ?? null, day: f.day, photos: f.photos ?? [],
+        // business money lives in the common app, not on the owner's accounts
+        ...(f.account_id && f.scope === 'personal' ? { account_id: f.account_id, account_amount: f.account_amount ?? null } : {}) })
     }
     // The id comes from the phone: a repeated tap or retry saves nothing twice
     const { error } = await supabaseAdmin.from(TABLE).upsert(clean, { onConflict: 'id', ignoreDuplicates: true })
@@ -214,6 +279,30 @@ export async function POST(req: NextRequest) {
       : NextResponse.json({ accounts: a.data, categories: c.data, projects: p.data })
   }
 
+  if (body.action === 'account') {
+    const name = String(body.name ?? '').trim().slice(0, 60)
+    const balance = Math.round(Number(body.balance) * 100) / 100
+    if (!isId(body.id)) return fail('Рахунок не знайдено')
+    if (!name) return fail('Назви рахунок')
+    if ('balance' in body && !(Math.abs(balance) < 1e12)) return fail('Вкажи, скільки там зараз')
+    const money = 'balance' in body ? { balance, counted_on: isDay(body.today) ? body.today : dayOf() } : {}
+    if (body.isNew === true) {
+      if (!CURRENCIES.includes(body.currency as Currency)) return fail('Невідома валюта')
+      const { error } = await supabaseAdmin.from('my_accounts')
+        .upsert({ id: body.id, name, currency: body.currency, ...money }, { onConflict: 'id', ignoreDuplicates: true })
+      return error ? fail(error.message, 500) : NextResponse.json({ ok: true })
+    }
+    const { data, error } = await supabaseAdmin.from('my_accounts').update({ name, ...money }).eq('id', body.id).select('id')
+    if (error) return fail(error.message, 500)
+    return data?.length ? NextResponse.json({ ok: true }) : fail('Цього рахунку вже немає', 410)
+  }
+
+  if (body.action === 'account-delete') {
+    if (!isId(body.id)) return fail('Рахунок не знайдено')
+    const { error } = await supabaseAdmin.from('my_accounts').delete().eq('id', body.id)
+    return error ? fail(error.message, 500) : NextResponse.json({ ok: true })
+  }
+
   if (body.action === 'post') {
     const id = body.id, account = body.account_id, amount = Math.round(Number(body.amount) * 100) / 100
     if (!isId(id) || !isId(account)) return fail('Обери рахунок')
@@ -246,6 +335,9 @@ export async function PATCH(req: NextRequest) {
   const was = old as Row
   // What is posted in the common app must keep matching it
   const moneyChanged = (['type', 'amount', 'currency', 'day'] as const).some(k => k in f && String(f[k]) !== String(was[k]))
+  if (was.transaction_id) { delete f.account_id; delete f.account_amount }
+  else if ((f.scope ?? was.scope) === 'business' && was.account_id) { f.account_id = null; f.account_amount = null }
+  else if ((f.scope ?? was.scope) === 'business') { delete f.account_id; delete f.account_amount }
   let s = supabaseAdmin.from(TABLE).update({ ...f, updated_at: new Date().toISOString() }).eq('id', body.id)
   if (moneyChanged) s = s.is('transaction_id', null)
   const { data, error } = await s.select('id')

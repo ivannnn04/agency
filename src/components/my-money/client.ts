@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase'
-import { CURRENCIES, SIGN, dayOf, type Draft, type Entry, type Kind, type Scope } from '@/lib/myMoney'
+import { CURRENCIES, SIGN, dayOf, type Draft, type Entry, type Kind, type MyAccount, type Scope } from '@/lib/myMoney'
 import type { Currency } from '@/types'
 
 export class SetupError extends Error {}
@@ -23,7 +23,10 @@ export interface Loaded {
   waiting: Entry[]
   used: { type: Kind; scope: Scope; category: string }[]
   photos: Record<string, string>
+  mine: MyAccount[] | null   // null until the accounts migration is run
+  business: { id: string; name: string; currency: Currency; balance: number }[]
 }
+export type Convert = (n: number, from: Currency, to: Currency) => number
 
 const plain = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 2 })
 const whole = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 0 })
@@ -47,6 +50,29 @@ export function savedCurrency(): Currency {
   try { const c = localStorage.getItem(KEY) as Currency; return CURRENCIES.includes(c) ? c : 'EUR' } catch { return 'EUR' }
 }
 export function saveCurrency(c: Currency) { try { localStorage.setItem(KEY, c) } catch { /* storage blocked */ } }
+
+const LAST = 'gudrix:myMoneyOwnAccount:'
+export function rememberAccount(a: MyAccount) { try { localStorage.setItem(LAST + a.currency, a.id) } catch { /* storage blocked */ } }
+
+// Where a personal note is paid from when nobody said: the account used last in
+// that currency, unless its money was counted after that day
+export function autoAccount(e: Pick<Draft, 'scope' | 'currency' | 'day'>, mine: MyAccount[] | null): string | null {
+  if (e.scope !== 'personal') return null
+  const same = (mine ?? []).filter(a => a.currency === e.currency && a.counted_on <= e.day)
+  let last: string | null = null
+  try { last = localStorage.getItem(LAST + e.currency) } catch { /* storage blocked */ }
+  return (same.find(a => a.id === last) ?? same[0])?.id ?? null
+}
+
+// The account part of a note, ready to save
+export function withAccount(e: Draft, id: string | null, mine: MyAccount[] | null, convert: Convert, sum?: number): Draft {
+  if (!mine) return e
+  const a = e.scope === 'personal' ? mine.find(x => x.id === id) : undefined
+  return {
+    ...e, account_id: a?.id ?? null,
+    account_amount: a && a.currency !== e.currency ? sum ?? Math.max(0.01, Math.round(convert(e.amount, e.currency, a.currency) * 100) / 100) : null,
+  }
+}
 
 export const blank = (scope: Scope, currency: Currency): Draft => ({
   id: crypto.randomUUID(), type: 'expense', scope, amount: 0, currency, category: null, note: null, day: dayOf(), photos: [],

@@ -85,7 +85,7 @@ export default function PostSheet({ entries, convert, onClose, onDone }: {
         {busy ? <Loader2 size={18} className="animate-spin" /> : <Send size={16} />} Провести{entries.length > 1 && ` (${chosen.length})`}
       </button>
     }>
-      <p className="text-sm text-gray-500 mb-3">Зʼявиться операція в «Платежах», і баланс рахунку зміниться.</p>
+      <p className="text-sm text-gray-500 mb-3">Зʼявиться операція в «Платежах», і баланс рахунку зміниться.{entries.some(e => e.account_id) && ' На твій особистий рахунок ці гроші повернуться, бо платить бізнес.'}</p>
       {error && <p role="alert" className="text-sm text-red-600 mb-3">{error}</p>}
       {!refs && !error && <p className="flex items-center gap-2 text-sm text-gray-500 py-4"><Loader2 size={16} className="animate-spin" /> Відкриваю рахунки</p>}
       {refs && (

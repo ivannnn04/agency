@@ -1,15 +1,18 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowUp, Camera, Check, ChevronLeft, ChevronRight, Loader2, Mic, Plus, Search, Square, X } from 'lucide-react'
+import { ArrowUp, Camera, Check, ChevronLeft, ChevronRight, Download, Loader2, Mic, Plus, Search, Square, X } from 'lucide-react'
 import { useRates } from '@/lib/use-rates'
-import { CURRENCIES, SIGN, dayOf, type Draft, type Entry, type Scope } from '@/lib/myMoney'
+import { CURRENCIES, SIGN, dayOf, type Draft, type Entry, type MyAccount, type Scope } from '@/lib/myMoney'
 import type { Currency } from '@/types'
+import AccountSheet from './AccountSheet'
+import Balance from './Balance'
 import EntrySheet from './EntrySheet'
+import ExportSheet from './ExportSheet'
 import PostSheet from './PostSheet'
 import { Segmented } from './Sheet'
 import { useVoice } from './useVoice'
-import { SetupError, about, blank, call, dayLabel, money, saveCurrency, savedCurrency, type Loaded } from './client'
+import { SetupError, about, autoAccount, blank, call, dayLabel, money, saveCurrency, savedCurrency, withAccount, type Loaded } from './client'
 
 // The owner's private finances (/my-money). Made for the phone: say or type
 // «кава 85 грн», and it is saved with a category and today's date.
@@ -47,6 +50,8 @@ function Screen() {
   const [setup, setSetup] = useState('')
   const [form, setForm] = useState<{ entry: Draft | Entry; isNew: boolean; files?: File[] } | null>(null)
   const [posting, setPosting] = useState<Entry[] | null>(null)
+  const [account, setAccount] = useState<MyAccount | 'new' | null>(null)
+  const [exporting, setExporting] = useState(false)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState<Saved | null>(null)
@@ -73,6 +78,13 @@ function Screen() {
     return () => clearTimeout(t)
   }, [load, q])
 
+  // Back from another app: the CRM balances may have moved
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [load])
+
   useEffect(() => {
     if (!saved) return
     const t = setTimeout(() => setSaved(null), saved.entries ? 9000 : 3500)
@@ -93,7 +105,11 @@ function Screen() {
         setText('')
         return
       }
-      const entries = drafts.map(d => ({ ...blank(scope, currency), ...d }))
+      const mine = data?.mine ?? null
+      const entries = drafts.map(d => {
+        const e: Draft = { ...blank(scope, currency), ...d }
+        return withAccount(e, e.account_id ?? autoAccount(e, mine), mine, convert)
+      })
       await call('POST', '', { action: 'add', entries })
       setText('')
       if (filter !== 'all' && entries.some(e => e.scope !== filter)) setFilter('all')
@@ -148,6 +164,7 @@ function Screen() {
     if (done !== undefined) { if (done) setSaved({ text: done }); load() }
   }
 
+  const nameOf = (id?: string | null) => data?.mine?.find(a => a.id === id)?.name
   const listening = voice.state !== 'idle'
 
   return (
@@ -155,6 +172,18 @@ function Screen() {
       <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
         <div className="max-w-xl mx-auto px-4 pt-3 pb-8">
           <h1 className="sr-only">Мої фінанси</h1>
+
+          <div className="flex gap-2 mb-3">
+            <div className="flex-1 min-w-0">
+              <Segmented<Filter> name="Чиї гроші" value={filter} options={[['all', 'Усе'], ['personal', 'Особисті'], ['business', 'Бізнес']]} onChange={f => { setFilter(f); setCategory(null) }} />
+            </div>
+            <Segmented name="Моя валюта" value={currency} options={CURRENCIES.map(c => [c, SIGN[c]])} onChange={c => { setCurrency(c); saveCurrency(c) }} />
+          </div>
+
+          {data && !setup && !searching && (
+            <Balance mine={data.mine} business={data.business} filter={filter} currency={currency} convert={convert}
+              onAdd={() => setAccount('new')} onEdit={setAccount} />
+          )}
 
           <div className="flex items-center gap-1 h-12 mb-3">
             {searching ? (
@@ -170,16 +199,10 @@ function Screen() {
                 <span className="text-lg font-semibold whitespace-nowrap" aria-live="polite">{monthName(month)}</span>
                 <button type="button" aria-label="Наступний місяць" onClick={() => go(1)} className="w-11 h-11 flex items-center justify-center rounded-full hover:bg-gray-100"><ChevronRight size={22} /></button>
                 {loading && data && <Loader2 size={16} className="animate-spin text-gray-400" />}
-                <button type="button" aria-label="Пошук" onClick={() => { setSearching(true); setCategory(null) }} className="ml-auto w-11 h-11 -mr-2 flex items-center justify-center rounded-full hover:bg-gray-100"><Search size={20} /></button>
+                <button type="button" aria-label="Вивантажити в Excel" onClick={() => setExporting(true)} className="ml-auto w-11 h-11 flex items-center justify-center rounded-full hover:bg-gray-100"><Download size={20} /></button>
+                <button type="button" aria-label="Пошук" onClick={() => { setSearching(true); setCategory(null) }} className="w-11 h-11 -mr-2 flex items-center justify-center rounded-full hover:bg-gray-100"><Search size={20} /></button>
               </>
             )}
-          </div>
-
-          <div className="flex gap-2 mb-4">
-            <div className="flex-1 min-w-0">
-              <Segmented<Filter> name="Чиї гроші" value={filter} options={[['all', 'Усе'], ['personal', 'Особисті'], ['business', 'Бізнес']]} onChange={f => { setFilter(f); setCategory(null) }} />
-            </div>
-            <Segmented name="Моя валюта" value={currency} options={CURRENCIES.map(c => [c, SIGN[c]])} onChange={c => { setCurrency(c); saveCurrency(c) }} />
           </div>
 
           {setup ? (
@@ -196,10 +219,10 @@ function Screen() {
             <>
               <section aria-label="Підсумок" className="bg-white border border-gray-200 rounded-2xl p-4 mb-4">
                 <p className="text-sm text-gray-500">Витрати</p>
-                <p className="text-4xl font-semibold tracking-tight tabular-nums mt-0.5">{about(view.sum.expense, currency)}</p>
+                <p className="text-3xl font-semibold tracking-tight tabular-nums mt-0.5">{about(view.sum.expense, currency)}</p>
                 <div className="flex gap-6 mt-3 text-sm">
                   <p className="text-gray-500">Доходи <span className="text-gray-900 font-medium tabular-nums">{about(view.sum.income, currency)}</span></p>
-                  <p className="text-gray-500">Залишилось <span className="text-gray-900 font-medium tabular-nums">{about(view.sum.income - view.sum.expense, currency)}</span></p>
+                  <p className="text-gray-500">Різниця <span className="text-gray-900 font-medium tabular-nums">{about(view.sum.income - view.sum.expense, currency)}</span></p>
                 </div>
                 {mixed && <p className="text-xs text-gray-500 mt-2">{rates.date ? `Інші валюти за курсом НБУ на ${rates.date}` : 'Інші валюти за приблизним курсом'}</p>}
 
@@ -243,7 +266,7 @@ function Screen() {
                   <ul className="bg-white border border-gray-200 rounded-2xl divide-y divide-gray-100 overflow-hidden">
                     {list.map(e => {
                       const thumb = e.photos.map(p => data.photos[p]).find(Boolean)
-                      const meta = [e.note ? e.category : null, e.scope === 'business' ? 'Бізнес' : null].filter(Boolean).join(' · ')
+                      const meta = [e.note ? e.category : null, e.scope === 'business' ? 'Бізнес' : null, nameOf(e.account_id)].filter(Boolean).join(' · ')
                       return (
                         <li key={e.id}>
                           <button type="button" onClick={() => setForm({ entry: e, isNew: false })} className="w-full min-h-16 flex items-center gap-3 px-4 py-2.5 text-left hover:bg-gray-50">
@@ -287,7 +310,7 @@ function Screen() {
                   {saved.entries.map(e => (
                     <p key={e.id} className="text-sm flex gap-2 py-0.5">
                       <span className="font-semibold whitespace-nowrap">{e.type === 'income' ? '+' : '−'}{money(e.amount, e.currency)}</span>
-                      <span className="truncate text-gray-600">{[e.note, e.category, dayLabel(e.day)].filter(Boolean).join(' · ')}</span>
+                      <span className="truncate text-gray-600">{[e.note, e.category, nameOf(e.account_id), dayLabel(e.day)].filter(Boolean).join(' · ')}</span>
                     </p>
                   ))}
                   <div className="flex gap-5 text-sm font-medium">
@@ -333,8 +356,16 @@ function Screen() {
       </div>
 
       {form && (
-        <EntrySheet key={form.entry.id} entry={form.entry} isNew={form.isNew} files={form.files} used={data?.used ?? []} links={data?.photos ?? {}}
+        <EntrySheet key={form.entry.id} entry={form.entry} isNew={form.isNew} files={form.files} used={data?.used ?? []} links={data?.photos ?? {}} mine={data?.mine ?? null} convert={convert}
           onClose={() => closeForm()} onSaved={closeForm} onPost={e => setPosting([e])} />
+      )}
+      {account && (
+        <AccountSheet account={account === 'new' ? null : account} currency={currency} onClose={() => setAccount(null)}
+          onSaved={t => { setAccount(null); setSaved({ text: t }); load() }} />
+      )}
+      {exporting && (
+        <ExportSheet month={month} filter={filter} currency={currency} convert={convert} rateDay={rates.date}
+          onClose={() => setExporting(false)} onDone={() => { setExporting(false); setSaved({ text: 'Файл готовий' }) }} />
       )}
       {posting && (
         <PostSheet entries={posting} convert={convert} onClose={() => setPosting(null)} onDone={t => { setPosting(null); setSaved({ text: t }); load() }} />
